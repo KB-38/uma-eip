@@ -1,0 +1,137 @@
+#!/bin/bash
+#=============================================================================
+# sub_eip — Submit iEIP (DFT/ORCA) transition state search to SLURM
+# Usage: sub_eip <reactant_A.inp> <product_B.inp> [slurm_options]
+#
+# iEIP will iteratively run ORCA single-point and frequency calculations
+# to locate the transition state between the two input structures.
+#
+# Portable version: paths resolved relative to the package root.
+# Overridable via environment variables:
+#   ORCA_BIN        ORCA executable (default: /opt/orca/current/orca)
+#   SLURM_PARTITION partition name (default: compute)
+#   SLURM_MEM       memory (default: 26G)
+#   SLURM_TIME      walltime (default: 168:00:00)
+#   SLURM_CPUS      cpus per task (default: 10)
+#
+# Requirements on the target machine: system python3 with numpy/scipy,
+# and an ORCA installation >= 5.0.4 (6.x recommended; tested with 6.1.1).
+#=============================================================================
+set -e
+
+if [ $# -lt 2 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+    echo "Usage: sub_eip <reactant_A.inp> <product_B.inp> [sbatch_options]"
+    echo ""
+    echo "Submit an iEIP transition state search to SLURM."
+    exit 0
+fi
+
+INPUT_A="$1"
+INPUT_B="$2"
+shift 2  # remaining args go to sbatch
+
+# Validate input files
+if [ ! -f "$INPUT_A" ]; then
+    echo "ERROR: Input '$INPUT_A' not found."
+    exit 1
+fi
+if [ ! -f "$INPUT_B" ]; then
+    echo "ERROR: Input '$INPUT_B' not found."
+    exit 1
+fi
+
+INPUT_A_ABS=$(realpath "$INPUT_A")
+INPUT_B_ABS=$(realpath "$INPUT_B")
+INPUT_DIR=$(dirname "$INPUT_A_ABS")
+JOB_NAME=$(basename "$INPUT_A" .inp | sed 's/_A$//')_eip
+
+# ---- Configuration (package-relative, overridable) ----
+PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+I_EIP_PATH=${I_EIP_PATH:-$PKG_ROOT/iEIP}
+ORCA_BIN=${ORCA_BIN:-/opt/orca/current/orca}
+
+PARTITION=${SLURM_PARTITION:-compute}
+CPUS=${SLURM_CPUS:-10}
+MEM=${SLURM_MEM:-26G}
+TIME=${SLURM_TIME:-168:00:00}
+
+if [ ! -x "$ORCA_BIN" ]; then
+    echo "ERROR: ORCA not found at $ORCA_BIN"
+    echo "       Set ORCA_BIN=/path/to/orca to point at the machine's ORCA."
+    echo "       (ORCA >= 5.0.4 required; the bundled 6.1.1 tarball is in"
+    echo "        $PKG_ROOT/orca/ as a fallback.)"
+    exit 1
+fi
+
+# Create temp SLURM script
+SCRIPT=$(mktemp /tmp/sub_eip_XXXXXX.sh)
+trap "rm -f $SCRIPT" EXIT
+
+cat > "$SCRIPT" << 'SLURMSCRIPT'
+#!/bin/bash
+#SBATCH --job-name=JOBNAME_PLACEHOLDER
+#SBATCH --partition=PARTITION_PLACEHOLDER
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=CPUS_PLACEHOLDER
+#SBATCH --mem=MEM_PLACEHOLDER
+#SBATCH --time=TIME_PLACEHOLDER
+#SBATCH --output=JOBNAME_PLACEHOLDER_%j.out
+#SBATCH --error=JOBNAME_PLACEHOLDER_%j.err
+#SBATCH --chdir=WORKDIR_PLACEHOLDER
+
+# ---- Environment ----
+export ORCA_BIN=ORCA_BIN_PLACEHOLDER
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+
+# OpenMPI (adjust if the machine's ORCA was built against a different MPI;
+# the bundled ORCA 6.1.1 shared_openmpi418 needs OpenMPI 4.1.x runtime)
+export PATH=/usr/lib64/openmpi/bin:$PATH
+export LD_LIBRARY_PATH=/usr/lib64/openmpi/lib:$LD_LIBRARY_PATH
+export OMPI_MCA_rmaps_base_oversubscribe=1
+export OMPI_MCA_btl=^openib,self,vader
+export OMPI_MCA_orte_default_hostfile=/dev/null
+
+I_EIP_PATH=I_EIP_PATH_PLACEHOLDER
+export PATH=$I_EIP_PATH:$PATH
+export PYTHONPATH=$I_EIP_PATH:$PYTHONPATH
+
+echo "=============================================="
+echo "  iEIP TS Search (DFT/ORCA)"
+echo "  Job name: JOBNAME_PLACEHOLDER"
+echo "  Node: $(hostname)"
+echo "  CPUs: $SLURM_CPUS_PER_TASK"
+echo "  ORCA: $ORCA_BIN"
+echo "  Started: $(date)"
+echo "  Input A: INPUTA_PLACEHOLDER"
+echo "  Input B: INPUTB_PLACEHOLDER"
+echo "=============================================="
+
+cd WORKDIR_PLACEHOLDER
+python3 -u $I_EIP_PATH/iEIP.py INPUTA_PLACEHOLDER INPUTB_PLACEHOLDER 2>&1 | tee iEIP_output.log
+
+echo "=============================================="
+echo "  Finished: $(date)"
+echo "=============================================="
+SLURMSCRIPT
+
+# Substitute placeholders
+sed -i "s|JOBNAME_PLACEHOLDER|$JOB_NAME|g" "$SCRIPT"
+sed -i "s|WORKDIR_PLACEHOLDER|$INPUT_DIR|g" "$SCRIPT"
+sed -i "s|PARTITION_PLACEHOLDER|$PARTITION|g" "$SCRIPT"
+sed -i "s|CPUS_PLACEHOLDER|$CPUS|g" "$SCRIPT"
+sed -i "s|MEM_PLACEHOLDER|$MEM|g" "$SCRIPT"
+sed -i "s|TIME_PLACEHOLDER|$TIME|g" "$SCRIPT"
+sed -i "s|I_EIP_PATH_PLACEHOLDER|$I_EIP_PATH|g" "$SCRIPT"
+sed -i "s|ORCA_BIN_PLACEHOLDER|$ORCA_BIN|g" "$SCRIPT"
+sed -i "s|INPUTA_PLACEHOLDER|$INPUT_A_ABS|g" "$SCRIPT"
+sed -i "s|INPUTB_PLACEHOLDER|$INPUT_B_ABS|g" "$SCRIPT"
+
+echo "Submitting iEIP (DFT/ORCA) job: $JOB_NAME"
+echo "  Partition: $PARTITION"
+echo "  CPUs: $CPUS"
+echo "  Memory: $MEM"
+echo "  ORCA: $ORCA_BIN"
+echo "  Reactant A: $(basename $INPUT_A)"
+echo "  Product B:  $(basename $INPUT_B)"
+
+sbatch "$@" "$SCRIPT"

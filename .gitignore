@@ -1,0 +1,45 @@
+# ---- 大文件(不入库, 见 README / MLP/UMA/README.md) ----
+*.pt
+*.model
+*.tar.gz
+*.tar.xz
+*.tgz
+envs/mlp_eip_pack/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# ---- iEIP 运行产物 ----
+iEIP_mlp_output.log
+iEIP_output.log
+output.log
+freq_*.xyz
+freq_*.out
+freq_*.engrad
+freq_*.hess_mlp
+ts_*.xyz
+ts_*.log
+ts_*.traj
+force_*.inp
+force_*.out
+force_*.engrad
+*.gbw
+*.densities
+*.densitiesinfo
+*.cpcm
+*.cpcm_corr
+*.bibtex
+*.property.txt
+*.opt
+sella_logs/
+*.hess
+
+# ---- 编辑器/系统 ----
+.vscode/
+.idea/
+*.swp
+.DS_Store

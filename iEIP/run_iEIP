@@ -1,0 +1,20 @@
+#!/bin/bash
+# iEIP (DFT/ORCA) launcher — runs in the current directory (no SLURM needed)
+# Usage: run_iEIP <reactant.inp> <product.inp>
+#
+# Requires: python3 with numpy/scipy and an ORCA installation.
+# Point at your ORCA with:  export ORCA_BIN=/path/to/orca   (default: /opt/orca/current/orca)
+
+iEIP_PATH=$(cd "$(dirname "$0")" && pwd)
+
+# Convenience: some sites provide ORCA via /etc/profile.d/orca.sh
+if [ -z "${ORCA_BIN:-}" ]; then
+    source /etc/profile.d/orca.sh 2>/dev/null || true
+fi
+
+echo "iEIP path: $iEIP_PATH"
+echo "Input A: $1"
+echo "Input B: $2"
+echo "ORCA: ${ORCA_BIN:-/opt/orca/current/orca}"
+
+python3 -u "$iEIP_PATH/iEIP.py" "$1" "$2" 2>&1 | tee output.log

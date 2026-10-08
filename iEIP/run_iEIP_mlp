@@ -1,0 +1,54 @@
+#!/bin/bash
+# iEIP-MLP launcher — runs in the current directory (no SLURM needed)
+# Usage: run_iEIP_mlp <reactant.xyz> <product.xyz> [--model uma|xtb] [--charge N] [--spin M]
+#
+# All paths are resolved relative to the package root, so the whole repo can
+# be moved anywhere. Overridable via environment variables:
+#   MLP_ENV     Python environment   (default: <pkg>/envs/mlp_eip_pack)
+#   UMA_MODEL   UMA model path       (default: <pkg>/MLP/UMA/uma-s-1p1.pt)
+#   XTB_BIN     xtb binary           (only for --model xtb; default: PATH)
+set -u
+
+iEIP_PATH=$(cd "$(dirname "$0")" && pwd)
+PKG_ROOT=$(cd "$iEIP_PATH/.." && pwd)
+MLP_ENV=${MLP_ENV:-$PKG_ROOT/envs/mlp_eip_pack}
+UMA_MODEL=${UMA_MODEL:-$PKG_ROOT/MLP/UMA/uma-s-1p1.pt}
+
+# ---- model selection (default: uma) ----
+MODEL=uma
+prev=""
+for a in "$@"; do
+    [ "$prev" = "--model" ] && MODEL="$a"
+    prev="$a"
+done
+
+if [ "$#" -lt 2 ]; then
+    echo "Usage: run_iEIP_mlp <reactant.xyz> <product.xyz> [--model uma|xtb] [--charge N] [--spin M]"
+    exit 1
+fi
+
+# ---- python interpreter ----
+if [ -x "$MLP_ENV/bin/python3" ]; then
+    PY=$MLP_ENV/bin/python3
+else
+    PY=$(command -v python3)
+    echo "WARNING: MLP_ENV python not found at $MLP_ENV/bin/python3, falling back to $PY"
+    echo "         (unpack the conda-pack env: mkdir -p $MLP_ENV && tar -xzf $PKG_ROOT/envs/mlp_eip_conda_pack.tar.gz -C $MLP_ENV)"
+fi
+
+echo "iEIP path:  $iEIP_PATH"
+echo "Input A:    $1"
+echo "Input B:    $2"
+echo "Model:      $MODEL"
+echo "Python:     $PY ($("$PY" --version 2>&1))"
+
+export PYTHONPATH=$iEIP_PATH:${PYTHONPATH:-}
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
+
+if [ "$MODEL" = "uma" ] || [ "$MODEL" = "mace" ]; then
+    echo "Model file: $UMA_MODEL"
+    "$PY" -u "$iEIP_PATH/iEIP_mlp.py" "$@" --model-path "$UMA_MODEL" 2>&1 | tee iEIP_mlp_output.log
+else
+    # xtb and other backends: no model file needed
+    "$PY" -u "$iEIP_PATH/iEIP_mlp.py" "$@" 2>&1 | tee iEIP_mlp_output.log
+fi

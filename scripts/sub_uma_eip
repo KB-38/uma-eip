@@ -1,0 +1,193 @@
+#!/bin/bash
+#=============================================================================
+# sub_uma_eip — Submit iEIP-MLP transition state search with UMA model
+# Usage: sub_uma_eip <reactant.xyz> <product.xyz> [slurm_options]
+#
+# Uses UMA-S-1.1 (fairchem) MLP for forces, energies, and numerical Hessian.
+# The iEIP algorithm searches for the transition state between the two
+# input structures. MLP evaluation is thousands of times faster than DFT.
+#
+# Portable version: all paths are resolved relative to this script's
+# package root, so the whole repo can be moved to any machine.
+# Overridable via environment variables:
+#   EIP_MODEL       backend: uma (default) | xtb (experimental)
+#   UMA_MODEL       path to uma-s-1p1.pt
+#   MLP_ENV         path to the unpacked conda-pack environment
+#   SLURM_PARTITION partition name (default: compute)
+#   SLURM_MEM       memory (default: 8G)
+#   SLURM_TIME      walltime (default: 24:00:00)
+#   SLURM_CPUS      cpus per task (default: 4)
+#=============================================================================
+set -e
+
+if [ $# -lt 2 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+    echo "Usage: sub_uma_eip <reactant.xyz> <product.xyz> [sbatch_options]"
+    echo ""
+    echo "Submit an iEIP transition state search using UMA MLP to SLURM."
+    echo ""
+    echo "Arguments:"
+    echo "  reactant.xyz     XYZ file for reactant / first endpoint"
+    echo "  product.xyz      XYZ file for product / second endpoint"
+    echo "  sbatch_options   Extra SBATCH options (e.g. --mem=8G --time=24:00:00)"
+    echo ""
+    echo "XYZ file format:"
+    echo "  <natoms>"
+    echo "  charge=<N> spin=<M>"
+    echo "  <element>  <x>  <y>  <z>"
+    echo ""
+    echo "Options:"
+    echo "  --charge N     Override charge (default: from XYZ file)"
+    echo "  --spin M       Override spin multiplicity (1=singlet, 2=doublet, ...)"
+    echo ""
+    echo "Environment:"
+    echo "  EIP_MODEL=uma|xtb   MLP backend (default: uma; xtb is experimental)"
+    echo "  UMA_MODEL=path      UMA model file    (default: <repo>/MLP/UMA/uma-s-1p1.pt)"
+    echo "  MLP_ENV=path        Python environment (default: <repo>/envs/mlp_eip_pack)"
+    echo "  SLURM_PARTITION / SLURM_CPUS / SLURM_MEM / SLURM_TIME"
+    exit 0
+fi
+
+INPUT_A="$1"
+INPUT_B="$2"
+shift 2
+
+# Parse optional --charge, --spin
+CHARGE_ARG=""
+SPIN_ARG=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --charge) CHARGE_ARG="--charge $2"; shift 2 ;;
+        --spin)   SPIN_ARG="--spin $2"; shift 2 ;;
+        *) break ;;
+    esac
+done
+
+# Validate input files
+if [ ! -f "$INPUT_A" ]; then
+    echo "ERROR: Input '$INPUT_A' not found."
+    exit 1
+fi
+if [ ! -f "$INPUT_B" ]; then
+    echo "ERROR: Input '$INPUT_B' not found."
+    exit 1
+fi
+
+INPUT_A_ABS=$(realpath "$INPUT_A")
+INPUT_B_ABS=$(realpath "$INPUT_B")
+INPUT_DIR=$(dirname "$INPUT_A_ABS")
+JOB_NAME=$(basename "$INPUT_A" .xyz | sed 's/_A$//')_uma_eip
+
+# ---- Configuration (package-relative, overridable) ----
+PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+I_EIP_PATH=${I_EIP_PATH:-$PKG_ROOT/iEIP}
+UMA_MODEL=${UMA_MODEL:-$PKG_ROOT/MLP/UMA/uma-s-1p1.pt}
+MLP_ENV=${MLP_ENV:-$PKG_ROOT/envs/mlp_eip_pack}
+MODEL=${EIP_MODEL:-uma}          # uma | xtb (xtb 为实验性后端, 不需要模型文件)
+
+PARTITION=${SLURM_PARTITION:-compute}
+CPUS=${SLURM_CPUS:-4}
+MEM=${SLURM_MEM:-8G}
+TIME=${SLURM_TIME:-24:00:00}
+
+# 模型文件只有在 UMA/MACE 后端才需要
+MODELPATH_ARG=""
+if [ "$MODEL" = "uma" ] || [ "$MODEL" = "mace" ]; then
+    if [ ! -f "$UMA_MODEL" ]; then
+        echo "ERROR: UMA model not found at $UMA_MODEL"
+        echo "       Set UMA_MODEL=/path/to/uma-s-1p1.pt to override."
+        exit 1
+    fi
+    MODELPATH_ARG="--model-path $UMA_MODEL"
+fi
+if [ ! -x "$MLP_ENV/bin/python3" ]; then
+    echo "ERROR: Python environment not found at $MLP_ENV"
+    echo "       Unpack the conda-pack env first:"
+    echo "         mkdir -p $MLP_ENV && tar -xzf $PKG_ROOT/envs/mlp_eip_conda_pack.tar.gz -C $MLP_ENV"
+    echo "       Or set MLP_ENV=/path/to/python/env to use another environment."
+    exit 1
+fi
+
+# Create temp SLURM script
+SCRIPT=$(mktemp /tmp/sub_uma_eip_XXXXXX.sh)
+trap "rm -f $SCRIPT" EXIT
+
+cat > "$SCRIPT" << 'SLURMSCRIPT'
+#!/bin/bash
+#SBATCH --job-name=JOBNAME_PLACEHOLDER
+#SBATCH --partition=PARTITION_PLACEHOLDER
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=CPUS_PLACEHOLDER
+#SBATCH --mem=MEM_PLACEHOLDER
+#SBATCH --time=TIME_PLACEHOLDER
+#SBATCH --output=JOBNAME_PLACEHOLDER_%j.out
+#SBATCH --error=JOBNAME_PLACEHOLDER_%j.err
+#SBATCH --chdir=WORKDIR_PLACEHOLDER
+
+# ---- Environment ----
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export MKL_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export NUMEXPR_NUM_THREADS=$SLURM_CPUS_PER_TASK
+
+# Python environment (conda-pack: works with plain PATH, no activation needed)
+MLP_ENV=MLP_ENV_PLACEHOLDER
+export PATH=$MLP_ENV/bin:$PATH
+unset PYTHONHOME 2>/dev/null || true
+unset CONDA_PREFIX 2>/dev/null || true
+
+# iEIP package path
+I_EIP_PATH=I_EIP_PATH_PLACEHOLDER
+export PYTHONPATH=$I_EIP_PATH:$PYTHONPATH
+
+echo "=============================================="
+echo "  iEIP-MLP TS Search (UMA)"
+echo "  Job name: JOBNAME_PLACEHOLDER"
+echo "  Node: $(hostname)"
+echo "  CPUs: $SLURM_CPUS_PER_TASK"
+echo "  Python: $(which python3)"
+echo "  Started: $(date)"
+echo "  Input A: INPUTA_PLACEHOLDER"
+echo "  Input B: INPUTB_PLACEHOLDER"
+echo "  Model: MODEL_PLACEHOLDER MODELPATH_ARG_PLACEHOLDER"
+echo "=============================================="
+
+cd WORKDIR_PLACEHOLDER
+python3 -u $I_EIP_PATH/iEIP_mlp.py \
+    INPUTA_PLACEHOLDER INPUTB_PLACEHOLDER \
+    --model MODEL_PLACEHOLDER \
+    MODELPATH_ARG_PLACEHOLDER \
+    CHARGE_ARG_PLACEHOLDER SPIN_ARG_PLACEHOLDER \
+    2>&1 | tee iEIP_mlp_output.log
+
+echo "=============================================="
+echo "  Finished: $(date)"
+echo "=============================================="
+SLURMSCRIPT
+
+# Substitute placeholders
+sed -i "s|JOBNAME_PLACEHOLDER|$JOB_NAME|g" "$SCRIPT"
+sed -i "s|WORKDIR_PLACEHOLDER|$INPUT_DIR|g" "$SCRIPT"
+sed -i "s|PARTITION_PLACEHOLDER|$PARTITION|g" "$SCRIPT"
+sed -i "s|CPUS_PLACEHOLDER|$CPUS|g" "$SCRIPT"
+sed -i "s|MEM_PLACEHOLDER|$MEM|g" "$SCRIPT"
+sed -i "s|TIME_PLACEHOLDER|$TIME|g" "$SCRIPT"
+sed -i "s|I_EIP_PATH_PLACEHOLDER|$I_EIP_PATH|g" "$SCRIPT"
+sed -i "s|MLP_ENV_PLACEHOLDER|$MLP_ENV|g" "$SCRIPT"
+sed -i "s|INPUTA_PLACEHOLDER|$INPUT_A_ABS|g" "$SCRIPT"
+sed -i "s|INPUTB_PLACEHOLDER|$INPUT_B_ABS|g" "$SCRIPT"
+sed -i "s|MODEL_PLACEHOLDER|$MODEL|g" "$SCRIPT"
+sed -i "s|MODELPATH_ARG_PLACEHOLDER|$MODELPATH_ARG|g" "$SCRIPT"
+sed -i "s|CHARGE_ARG_PLACEHOLDER|$CHARGE_ARG|g" "$SCRIPT"
+sed -i "s|SPIN_ARG_PLACEHOLDER|$SPIN_ARG|g" "$SCRIPT"
+
+echo "Submitting iEIP-MLP job: $JOB_NAME"
+echo "  Partition: $PARTITION"
+echo "  CPUs: $CPUS"
+echo "  Memory: $MEM"
+echo "  Model: $MODEL ${MODELPATH_ARG:+($MODELPATH_ARG)}"
+echo "  Charge: ${CHARGE_ARG:-from XYZ}"
+echo "  Spin: ${SPIN_ARG:-from XYZ}"
+echo "  Reactant A: $(basename $INPUT_A)"
+echo "  Product B:  $(basename $INPUT_B)"
+
+sbatch "$@" "$SCRIPT"
