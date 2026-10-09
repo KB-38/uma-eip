@@ -10,7 +10,7 @@
 # Portable version: all paths are resolved relative to this script's
 # package root, so the whole repo can be moved to any machine.
 # Overridable via environment variables:
-#   EIP_MODEL       backend: uma (default) | xtb (experimental)
+#   EIP_ENGINE      backend: uma (default) | mace | xtb   (EIP_MODEL 为历史变量名, 也认)
 #   UMA_MODEL       path to uma-s-1p1.pt
 #   MLP_ENV         path to the unpacked conda-pack environment
 #   SLURM_PARTITION partition name (default: compute)
@@ -36,31 +36,51 @@ if [ $# -lt 2 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
     echo "  <element>  <x>  <y>  <z>"
     echo ""
     echo "Options:"
+    echo "  --engine NAME  Backend: uma (default) | mace | xtb"
     echo "  --charge N     Override charge (default: from XYZ file)"
     echo "  --spin M       Override spin multiplicity (1=singlet, 2=doublet, ...)"
     echo ""
     echo "Environment:"
-    echo "  EIP_MODEL=uma|xtb   MLP backend (default: uma; xtb is experimental)"
+    echo "  EIP_ENGINE=uma|mace|xtb  MLP backend (default: uma; EIP_MODEL also accepted)"
     echo "  UMA_MODEL=path      UMA model file    (default: <repo>/MLP/UMA/uma-s-1p1.pt)"
     echo "  MLP_ENV=path        Python environment (default: <repo>/envs/mlp_eip_pack)"
     echo "  SLURM_PARTITION / SLURM_CPUS / SLURM_MEM / SLURM_TIME"
     exit 0
 fi
 
+# 先解析可选 flag, 再取两个位置参数 (flag 可以写在位置参数前面)
+MODEL=${EIP_ENGINE:-${EIP_MODEL:-uma}}   # --engine > EIP_ENGINE > EIP_MODEL > uma
+CHARGE_ARG=""
+SPIN_ARG=""
+POS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --engine) MODEL="${2:-}"; shift 2 ;;
+        --charge) CHARGE_ARG="--charge ${2:-}"; shift 2 ;;
+        --spin)   SPIN_ARG="--spin ${2:-}"; shift 2 ;;
+        --) shift; POS+=("$@"); break ;;
+        *) POS+=("$1"); shift ;;
+    esac
+done
+set -- "${POS[@]}"
+if [ $# -lt 2 ]; then
+    echo "ERROR: 需要两个输入文件 (reactant.xyz product.xyz)" >&2
+    echo "       用法: sub_uma_eip [--engine uma|mace|xtb] <reactant.xyz> <product.xyz> [sbatch 参数]" >&2
+    exit 1
+fi
 INPUT_A="$1"
 INPUT_B="$2"
 shift 2
 
-# Parse optional --charge, --spin
-CHARGE_ARG=""
-SPIN_ARG=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --charge) CHARGE_ARG="--charge $2"; shift 2 ;;
-        --spin)   SPIN_ARG="--spin $2"; shift 2 ;;
-        *) break ;;
-    esac
-done
+case "$MODEL" in
+    uma|mace|xtb) ;;
+    orca|g09|g16|gaussian*)
+        echo "ERROR: '$MODEL' 是 QM 引擎, 请用 scripts/sub_eip --engine $MODEL (输入格式也不同)" >&2
+        exit 1 ;;
+    *)
+        echo "ERROR: --engine 只支持 uma|mace|xtb (收到 '$MODEL')" >&2
+        exit 1 ;;
+esac
 
 # Validate input files
 if [ ! -f "$INPUT_A" ]; then
@@ -82,7 +102,7 @@ PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 I_EIP_PATH=${I_EIP_PATH:-$PKG_ROOT/iEIP}
 UMA_MODEL=${UMA_MODEL:-$PKG_ROOT/MLP/UMA/uma-s-1p1.pt}
 MLP_ENV=${MLP_ENV:-$PKG_ROOT/envs/mlp_eip_pack}
-MODEL=${EIP_MODEL:-uma}          # uma | xtb (xtb 为实验性后端, 不需要模型文件)
+# (MODEL 已在参数解析处定好: --engine > EIP_ENGINE > EIP_MODEL > uma)
 
 PARTITION=${SLURM_PARTITION:-compute}
 CPUS=${SLURM_CPUS:-4}
@@ -98,6 +118,15 @@ if [ "$MODEL" = "uma" ] || [ "$MODEL" = "mace" ]; then
         exit 1
     fi
     MODELPATH_ARG="--model-path $UMA_MODEL"
+elif [ "$MODEL" = "xtb" ]; then
+    # xtb 不需要模型文件, 但先确认二进制能找到 (找不到也给提示, 不拦提交)
+    XTB_RESOLVED=${XTB_BIN:-$(command -v xtb || true)}
+    if [ -z "$XTB_RESOLVED" ] || [ ! -x "$XTB_RESOLVED" ]; then
+        echo "WARNING: 本机找不到 xtb 可执行文件; 计算节点上也必须有 xtb。" >&2
+        echo "         export XTB_BIN=/path/to/xtb" >&2
+    else
+        echo "xtb: $XTB_RESOLVED"
+    fi
 fi
 if [ ! -x "$MLP_ENV/bin/python3" ]; then
     echo "ERROR: Python environment not found at $MLP_ENV"

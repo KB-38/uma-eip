@@ -1,0 +1,22 @@
+#!/bin/bash
+# iEIP (Gaussian 版) 启动器 — 在当前目录运行, 不经过 SLURM
+# 用法: run_iEIP <reactant.gjf> <product.gjf> [--engine g09|g16] [--gauss-bin /path/to/g16]
+#
+# 输入 .gjf 要求: 路由行含 "#p force nosymm ..." (见 readme/readme_en.md)
+# 相关环境变量: GAUSS_BIN / GAUSS_FORMCHK / GAUSS_UNFCHK / EIP_NO_PRINTORIENT
+set -u
+
+iEIP_PATH=$(cd "$(dirname "$0")" && pwd)
+
+if ! python3 -c 'import numpy' 2>/dev/null; then
+    echo "ERROR: 当前 python3 没有 numpy ($(command -v python3))" >&2
+    echo "       Gaussian 版 iEIP 只需要 numpy; 请装好或改用有 numpy 的 python3" >&2
+    exit 1
+fi
+
+echo "iEIP (Gaussian 版) path: $iEIP_PATH"
+echo "Input A: $1"
+echo "Input B: $2"
+echo "Gaussian: ${GAUSS_BIN:-未指定 (自动从 PATH 找 g09/g16)}"
+
+python3 -u "$iEIP_PATH/iEIP.py" "$@" 2>&1 | tee iEIP_output.log

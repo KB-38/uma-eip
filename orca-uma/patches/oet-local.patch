@@ -1,0 +1,177 @@
+--- a/src/oet/calculator/uma.py
++++ b/src/oet/calculator/uma.py
+@@ -91,9 +91,23 @@
+             # Suppress fairchemcore internal warnings
+             with warnings.catch_warnings():
+                 warnings.simplefilter("ignore")
+-                predictor = pretrained_mlip.get_predict_unit(
+-                    basemodel, device=device, cache_dir=cache_dir
+-                )
++                # LOCAL MODEL PATCH (offline environments without HF access):
++                # Fall back to loading the checkpoint directly from
++                # <cache_dir>/checkpoints/<basemodel>.pt when the Hugging Face
++                # cache layout (with reference yamls) is not available.
++                local_ckpt = Path(cache_dir) / "checkpoints" / f"{basemodel}.pt"
++                if local_ckpt.is_file():
++                    print(
++                        f"[UMA] Loading local checkpoint: {local_ckpt} "
++                        "(offline mode, no HF reference files)"
++                    )
++                    predictor = pretrained_mlip.load_predict_unit(
++                        path=str(local_ckpt), device=device
++                    )
++                else:
++                    predictor = pretrained_mlip.get_predict_unit(
++                        basemodel, device=device, cache_dir=cache_dir
++                    )
+                 self._calc = FAIRChemCalculator(predictor, task_name=param)
+ 
+     def get_calculator(self) -> FAIRChemCalculator:
+@@ -119,6 +133,11 @@
+             True, if model files were found
+         """
+         try:
++            # LOCAL MODEL PATCH: accept a flat local checkpoint layout
++            # (<cache_dir>/checkpoints/<basemodel>.pt) as valid offline input.
++            local_ckpt = Path(cache_dir) / "checkpoints" / f"{basemodel}.pt"
++            if local_ckpt.is_file():
++                return True
+             # First the model parameter
+             hf_hub_download(
+                 filename=basemodel + ".pt",
+@@ -212,6 +231,18 @@
+             dest="offline_mode",
+             help="Force into offline mode. Please note that there will be an error if the model parameters are not found.",
+         )
++        # ALPB SOLVATION (paper fork port): additive GFN2-xTB solvation correction.
++        parser.add_argument(
++            "--solvent",
++            type=str,
++            default=None,
++            metavar="SOLVENT",
++            dest="solvent",
++            help="Add GFN2-xTB ALPB solvation correction (additive to UMA): "
++            "E_total = E_UMA + (E_xTB_ALPB - E_xTB_gas). "
++            "Use any xTB ALPB solvent name, e.g. toluene, THF, dmf, water. "
++            "Use 'none' to explicitly disable. Default: disabled.",
++        )
+ 
+     def run_uma(
+         self,
+@@ -263,6 +294,101 @@
+ 
+         return energy, gradient
+ 
++    def alpb_correction(
++        self,
++        calc_data: CalculationData,
++        solvent: str | None,
++    ) -> tuple[float, list[float]]:
++        """
++        GFN2-xTB ALPB solvation correction (additive to UMA).
++
++        E_corr = E_xTB(ALPB solvent) - E_xTB(gas)
++        G_corr = G_xTB(ALPB solvent) - G_xTB(gas)
++
++        Ported from the paper's fork (kevin-chem/UMA-Implicit-Solvation-for-orca-tools):
++        Quirion et al., ACS Catal. 2026, 16, 8053-8066.
++
++        Parameters
++        ----------
++        calc_data: CalculationData
++            Calculation data (xyz file, charge, multiplicity, cores)
++        solvent: str | None
++            xTB ALPB solvent name. None → no correction applied.
++
++        Returns
++        -------
++        float
++            Solvation energy correction (Eh)
++        list[float]
++            Flattened solvation gradient correction (Eh/Bohr), if gradients requested
++        """
++        if solvent is None or solvent.lower() == "none":
++            return 0.0, []
++
++        import shutil as _shutil
++        import subprocess as _sp
++        import tempfile as _tmp
++
++        # Resolve the xTB executable: prefer full paths, fall back to PATH.
++        xtb_candidates = [
++            "/home/wkb/miniconda3/bin/xtb",
++            _shutil.which("xtb") or "",
++        ]
++        xtb_exe = next((c for c in xtb_candidates if c and Path(c).exists()), None)
++        if xtb_exe is None:
++            raise RuntimeError(
++                "xTB executable not found. Install it (conda install -c "
++                "conda-forge xtb) or update xtb_candidates."
++            )
++
++        xyzpath = Path(calc_data.xyzfile).resolve()
++        common = [xtb_exe, str(xyzpath), "--chrg", str(calc_data.charge),
++                  "--uhf", str(calc_data.mult - 1), "--grad",
++                  "--parallel", str(calc_data.ncores)]
++
++        def run_xtb(solvent_name: str | None) -> tuple[float, list[float]]:
++            cmd = common + (["--alpb", solvent_name] if solvent_name else [])
++            with _tmp.TemporaryDirectory() as tmpdir:
++                result = _sp.run(cmd, cwd=tmpdir, capture_output=True, text=True,
++                                 check=False)
++                if result.returncode != 0:
++                    raise RuntimeError(
++                        f"xTB failed (solvent={solvent_name}): "
++                        f"{result.stderr[:500]}"
++                    )
++                energy = None
++                for line in result.stdout.splitlines():
++                    if "TOTAL ENERGY" in line:
++                        for token in line.split():
++                            try:
++                                energy = float(token)
++                                break
++                            except ValueError:
++                                continue
++                        if energy is not None:
++                            break
++                if energy is None:
++                    raise RuntimeError(
++                        f"xTB energy not found in stdout (solvent={solvent_name})"
++                    )
++                gradfile = Path(tmpdir) / "gradient"
++                gradients: list[float] = []
++                if gradfile.exists():
++                    with open(gradfile) as gf:
++                        for line in gf:
++                            parts = line.strip().split()
++                            if len(parts) == 3:
++                                gradients.extend(float(x) for x in parts)
++                return energy, gradients
++
++        e_gas, g_gas = run_xtb(None)
++        e_sol, g_sol = run_xtb(solvent)
++        e_corr = e_sol - e_gas
++        g_corr = [s - v for s, v in zip(g_sol, g_gas)] if g_gas and g_sol else []
++        print(f"[UMA+ALPB] E_xTB(gas)={e_gas:.8f}  E_xTB({solvent})={e_sol:.8f}  "
++              f"solvation correction={e_corr:.8f} Eh")
++        return e_corr, g_corr
++
+     def calc(
+         self,
+         calc_data: CalculationData,
+@@ -333,6 +459,14 @@
+             atom_types=atom_types, coordinates=coordinates, calc_data=calc_data
+         )
+ 
++        # ALPB SOLVATION: additive GFN2-xTB correction
++        solvent = args_parsed.get("solvent")
++        if solvent and solvent.lower() != "none":
++            e_corr, g_corr = self.alpb_correction(calc_data, solvent)
++            energy += e_corr
++            if gradient and len(g_corr) == len(gradient):
++                gradient = [g + c for g, c in zip(gradient, g_corr)]
++
+         return energy, gradient
+ 
+ 

@@ -5,6 +5,9 @@
 *.tar.xz
 *.tgz
 envs/mlp_eip_pack/
+orca-uma/assets/
+orca-uma/vendor/
+orca-uma/jobs/
 
 # ---- Python ----
 __pycache__/

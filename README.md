@@ -2,35 +2,73 @@
 
 把 **iEIP**（Improved Elastic Image Pair，TS 初猜算法）接到 **UMA-S-1.1**
 机器学习势（fairchem）上，用几千倍于 DFT 的速度扫过渡态初猜；再配一套
-ORCA/Gaussian 接口和 SLURM 提交脚本，形成完整工作流：
+QM 接口（ORCA / Gaussian）和 SLURM 提交脚本，形成三条可选路线：
 
 ```
-反应物 A.xyz + 产物 B.xyz
-        │
-        ├─(1) iEIP-MLP + UMA ──→ TS 猜测 (ts_*_guess.xyz)      [分钟级]
-        │        │
-        │        ├─(2) Sella 精修 ──→ 真一阶鞍点 (ts_*_sella_int.xyz)
-        │        │
-        │        └─(3) ORCA !OptTS (%geom InHess Read) ──→ DFT 验证的 TS
-        │
-        └─ 或 iEIP-DFT 直接调 ORCA 迭代找 TS（慢, 初猜差时用）
+                          找过渡态的三种走法（按机器上装了什么选）
+  ┌─ A. iEIP + UMA/xtb 直连（快，主力）─────────────────────────────┐
+  │   A.xyz + B.xyz → sub_uma_eip → TS 猜测 → Sella 精修 → DFT 验证 │
+  └────────────────────────────────────────────────────────────────┘
+  ┌─ B. iEIP + QM（DFT 面，慢）─────────────────────────────────────┐
+  │   A.gjf + B.gjf → sub_eip --engine orca|g09|g16 → DFT 级别 TS   │
+  └────────────────────────────────────────────────────────────────┘
+  ┌─ C. ORCA 驱动 UMA（ORCA 自己的 NEB-TS/OptTS 跑 UMA 面）─────────┐
+  │   orca-uma/scripts/run_nebts.sh A.xyz B.xyz → ORCA NEB-TS on UMA│
+  └────────────────────────────────────────────────────────────────┘
 ```
+
+## 引擎一览（选哪个）
+
+| 引擎 | 驱动目录 | 输入 | 成本 | 用途 |
+|------|----------|------|------|------|
+| `uma` | `iEIP/` | `.xyz` | 秒-分钟 | **主力**：扫 TS 初猜 |
+| `mace` | `iEIP/` | `.xyz` | 秒-分钟 | 备选 MLP（需自备模型） |
+| `xtb` | `iEIP/` | `.xyz` | 亚秒 | 半经验 GFN2，超快粗筛 |
+| `orca` | `iEIP/` | `.inp` | 小时 | DFT 面找 TS / DFT 验证 |
+| `g09` | `iEIP-gauss/` | `.gjf` | 小时 | 同上（Gaussian 09） |
+| `g16` | `iEIP-gauss/` | `.gjf` | 小时 | 同上（Gaussian 16） |
+
+```bash
+./scripts/sub_uma_eip --engine uma  A.xyz B.xyz     # 快驱动
+./scripts/sub_uma_eip --engine xtb  A.xyz B.xyz     # 半经验
+./scripts/sub_eip     --engine orca A.inp B.inp     # ORCA 版 QM
+./scripts/sub_eip     --engine g16  A.gjf B.gjf     # Gaussian 16（也支持 g09）
+```
+
+**换新机器第一件事**：跑冒烟测试确认该机上的引擎可用：
+
+```bash
+python3 scripts/test_engine.py --engine g16                   # 或 g09 / orca / uma / xtb
+python3 scripts/test_engine.py --engine all --skip-missing    # 体检模式
+```
+
+它用内置的水分子把 `init_input → generate_input → run → get_energy → get_force →
+get_hess` 整条链路走一遍，逐步打印 PASS/FAIL 与耗时。
 
 ## 仓库结构
 
 ```
 uma-eip/
-├── iEIP/                    ← iEIP 代码 (MLP / DFT 两个版本 + 转换器接口)
-│   ├── iEIP_mlp.py          ← MLP 版主程序 (UMA / xtb 后端)
-│   ├── MlpCalculator.py     ← UMA/MACE 计算器 (Gaussian09 兼容接口, 免 ORCA 文件)
-│   ├── XtbCalculator.py     ← xtb (GFN2) 后端 (实验性, 子进程调用)
-│   ├── iEIP.py + Orca.py    ← 原版 DFT 版主程序 + ORCA 接口
+├── iEIP/                    ← ORCA 版驱动 + 快驱动（UMA/xtb）
+│   ├── iEIP_mlp.py          ← 【快驱动】MLP 版主程序 (UMA / mace / xtb 后端)
+│   ├── MlpCalculator.py     ← UMA/MACE 计算器 (Gaussian09 兼容接口, 进程内, 免 QM 程序)
+│   ├── XtbCalculator.py     ← xtb (GFN2) 半经验后端 (子进程调用)
+│   ├── iEIP.py + Orca.py    ← 【ORCA 版驱动】主程序 + ORCA 接口 (.inp / .engrad / .gbw)
 │   ├── Gaussian09.py / IDPP.py / Bofill.py / Spline.py / ...  ← 原版辅助模块
 │   ├── run_iEIP_mlp / run_iEIP  ← 免 SLURM 直接运行的启动脚本
 │   └── test_xtb_backend.py  ← xtb 后端自检 (水分子+真实体系)
+├── iEIP-gauss/              ← 【Gaussian 版驱动】论文原版 (.gjf / .log / .fchk)
+│   ├── iEIP.py + Gaussian09.py  ← G09/G16 同一份代码, --engine / GAUSS_BIN 切换
+│   ├── run_iEIP             ← 启动器 (--engine g09|g16)
+│   └── example/ readme/     ← 论文自带示例与文档
+├── orca-uma/                ← ORCA 驱动 UMA（论文复现路线，需 ORCA 6）
+│   ├── setup.sh             ← 装 oet 上游 + 打本地补丁
+│   ├── patches/ config/ bin/ scripts/ src/  ← 优化/NEB-TS/频率 工作流
+│   └── README.md
 ├── scripts/
-│   ├── sub_uma_eip          ← SLURM 提交: iEIP-MLP 找 TS (主力)
-│   ├── sub_eip              ← SLURM 提交: iEIP-DFT/ORCA 找 TS
+│   ├── sub_uma_eip          ← SLURM 提交: 快驱动 (--engine uma|mace|xtb)
+│   ├── sub_eip              ← SLURM 提交: QM 驱动 (--engine orca|g09|g16)
+│   ├── test_engine.py       ← ★ 任意引擎冒烟测试 (换新机器先跑这个)
 │   ├── sella_refine.py      ← 单体系: Sella 把 TS 猜测精修成一阶鞍点
 │   ├── batch_sella.sh       ← 批量 Sella 精修 (可续跑)
 │   ├── calc_mlp_hess.py     ← 在指定几何上算 UMA 数值 Hessian
@@ -167,14 +205,40 @@ end
 实测参考：UMA TS 初猜处 DFT 梯度 MAX 1.31e-2 Eh/bohr（离驻点远，100 倍超判据），
 但 OptTS 100 循环内降 70 倍到 1.86e-4 通过——**UMA 初猜离 DFT 鞍点确实很近**。
 
-### iEIP-DFT（直接调 ORCA 迭代找 TS）
+### iEIP + QM 驱动（ORCA / G09 / G16 直接迭代找 TS）
 
-慢（每次力/频率都是一次 ORCA 作业），初猜差、MLP 不适用时才用：
+慢（每次力/频率都是一次真 QM 作业），初猜差、MLP 不适用时才用。
+**ORCA 版和 Gaussian 版是两份独立代码**（输入/中间文件格式不同），提交脚本按引擎选目录：
 
 ```bash
+# ORCA 版（iEIP/，输入 .inp）
 export ORCA_BIN=/path/to/orca            # ORCA ≥ 5.0.4 (推荐 6.x)
-./sub_eip A.inp B.inp
+./scripts/sub_eip --engine orca A.inp B.inp
+
+# Gaussian 版（iEIP-gauss/，输入 .gjf）—— G09 与 G16 同一份代码
+export GAUSS_BIN=/path/to/g16            # 或 --gauss-bin /path/to/g16
+./scripts/sub_eip --engine g16 A.gjf B.gjf
+./scripts/sub_eip --engine g09 A.gjf B.gjf
 ```
+
+`.gjf` 路由行要求 `#p force nosymm ...`，`%nprocshared`/`%mem` 按机器改
+（详见 [iEIP-gauss/README.md](iEIP-gauss/README.md)）。
+
+**Gaussian 侧三个实测要点**（iEIP-gauss 里已处理）：
+
+1. **>50 原子体系必须加 `geom=printinputorient`** —— Gaussian 默认不为大体系打印
+   `Input orientation` 块，而代码靠它读几何；不加会在 TS 那一步解析失败。
+   本仓库的 `generate_input*` 会自动补，`EIP_NO_PRINTORIENT=1` 可关。
+2. **`formchk` 要用与主程序配套的那份**（G16 的 `.chk` 被 G09 的 formchk 读会版本错配），
+   代码按"与主程序同目录"优先解析。
+3. 论文原版用的 `np.mat` 已在 NumPy 2.0 移除 → 本副本已统一改为 `np.asmatrix`
+   （与生产中的 ORCA 版一致）。
+
+### ORCA 驱动 UMA（论文路线 C）
+
+用 ORCA 自己的 Opt/NEB-TS/NUMFREQ 跑 UMA 面（可选叠加 GFN2-xTB ALPB 溶剂化），
+见 [orca-uma/README.md](orca-uma/README.md)：`bash orca-uma/setup.sh` 装好后
+`bash orca-uma/scripts/run_nebts.sh A.xyz B.xyz --name ts1`。
 
 ### xtb 后端（实验性）
 
@@ -183,9 +247,8 @@ export ORCA_BIN=/path/to/orca            # ORCA ≥ 5.0.4 (推荐 6.x)
 
 ```bash
 export XTB_BIN=/path/to/xtb
-./scripts/sub_uma_eip A.xyz B.xyz          # 需 EIP_MODEL=xtb
-EIP_MODEL=xtb ./scripts/sub_uma_eip A.xyz B.xyz
-iEIP/test_xtb_backend.py                   # 自检 (水分子单位/频率对拍)
+./scripts/sub_uma_eip --engine xtb A.xyz B.xyz    # EIP_ENGINE=xtb / EIP_MODEL=xtb 也行
+iEIP/test_xtb_backend.py                          # 自检 (水分子单位/频率对拍)
 ```
 
 122 原子体系单点：冷启动 ~1.0 s，热启动 ~0.5 s。
@@ -204,13 +267,16 @@ xtb 路径的两个已知坑（代码里已按此实现，换环境时别改回�
 |------|------|------|
 | `UMA_MODEL` | `<repo>/MLP/UMA/uma-s-1p1.pt` | 模型路径 |
 | `MLP_ENV` | `<repo>/envs/mlp_eip_pack` | Python 环境根目录 |
-| `EIP_MODEL` | `uma` | 后端: `uma` / `xtb` |
+| `EIP_ENGINE` | `uma`（快驱动）/ `orca`（QM 驱动） | 后端: `uma`/`mace`/`xtb` 或 `orca`/`g09`/`g16` |
+| `EIP_MODEL` | — | `EIP_ENGINE` 的历史别名（两个都认） |
 | `XTB_BIN` | PATH 里找 | xtb 可执行文件 |
 | `ORCA_BIN` | `/opt/orca/current/orca` | ORCA 可执行文件 |
+| `GAUSS_BIN` | PATH 里找 `g09`/`g16` | Gaussian 主程序 |
+| `GAUSS_FORMCHK` / `GAUSS_UNFCHK` | 与主程序同目录 | 可显式覆盖 |
 | `SLURM_PARTITION` | `compute` | 分区 |
-| `SLURM_CPUS` / `SLURM_MEM` / `SLURM_TIME` | `4` / `8G` / `24:00:00` | 资源 |
+| `SLURM_CPUS` / `SLURM_MEM` / `SLURM_TIME` | `4` / `8G` / `24:00:00`（QM: 10核/20-26G） | 资源 |
 | `TS_BASE` | 当前目录 | 体系目录的父目录 (Sella/分析脚本用) |
-| `I_EIP_PATH` | `<repo>/iEIP` | iEIP 代码目录 |
+| `I_EIP_PATH` | `<repo>/iEIP`（或 `iEIP-gauss`） | iEIP 代码目录 |
 
 ## 大文件获取
 
@@ -234,6 +300,9 @@ conda-pack 环境要求：x86_64 Linux，glibc ≥ 2.34（Rocky 9 实测）。
 5. 模型仅在 Co 配合物体系验证过；其他体系（特别是含其他金属）请自行对拍。
 6. SLURM 若按提交时间 FIFO 排队，后提交的 Sella/DFT 作业会被先提交的大批作业挤掉，
    需要时用 `scontrol hold` / `release` 调度优先级。
+7. **Gaussian 侧：体系跑到线性会报 `Error in internal coordinate system (IsLin=T)`** ——
+   线性分子无法对冻结键角建内坐标（TS 限制性优化那一步会失败）。实际大体系（非线性）
+   不受影响，但若你的反应会经过线性化中间体，注意这一条。
 
 ## 致谢 / 来源
 

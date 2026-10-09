@@ -1,0 +1,42 @@
+# =============================================================================
+# UMA Workflow Configuration — ORCA + UMA-S (+ GFN2-xTB ALPB solvation)
+# Reference: Quirion et al., ACS Catal. 2026, 16, 8053-8066
+#
+# 所有路径都支持 ${VAR:-默认值} 环境变量展开; 相对路径按本目录 (orca-uma/) 解析。
+# 换机器时通常只需要 export:
+#   ORCA_BIN=/path/to/orca          MLP_ENV=/path/to/mlp_eip_pack
+#   UMA_MODEL=/path/to/uma-s-1p1.pt XTB_BIN=/path/to/xtb
+# =============================================================================
+
+paths:
+  orca: ${ORCA_BIN:-/opt/orca/current/orca}
+  oet_bin: ${OET_BIN:-./bin}                        # oet wrapper 脚本目录
+  oet_python: ${OET_PYTHON:-${MLP_ENV:-../envs/mlp_eip_pack}/bin/python3}
+  xtb: ${XTB_BIN:-xtb}                            # ALPB 溶剂化用; 留空则用 PATH
+  model_cache: ${UMA_CACHE:-assets/fairchem}      # fairchem 离线模型缓存
+  model_file: ${UMA_MODEL:-../MLP/UMA/uma-s-1p1.pt}
+
+model:
+  name: uma-s-1p1          # model version (validated: numerically identical to paper's uma-s-1.1)
+  task: omol               # OMol25 task head
+  device: cpu              # cpu | cuda
+
+solvation:
+  default_solvent: null    # null = gas phase; e.g. "toluene", "THF", "dmf", "water"
+  method: alpb             # GFN2-xTB ALPB, additive to UMA: E = E_UMA + (E_ALPB - E_gas)
+
+orca:
+  nprocs: 4
+  maxcore: 2000            # MB per core
+  # Optimization / NEB-TS / frequency keywords driven through the ExtOpt interface:
+  opt_keywords: "ExtOpt OPT"
+  neb_keywords: "ExtOpt NEB-TS"
+  freq_keywords: "ExtOpt NUMFREQ"
+
+jobs:
+  base_dir: ${EIP_JOBS:-./jobs}
+  default_fmax: 0.0003     # Eh/bohr, ORCA default convergence
+
+server:
+  host: 127.0.0.1          # oet_server 监听地址 (与 run_*.sh / start_server.sh 一致)
+  port: 8888

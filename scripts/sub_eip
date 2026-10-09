@@ -1,69 +1,131 @@
 #!/bin/bash
 #=============================================================================
-# sub_eip — Submit iEIP (DFT/ORCA) transition state search to SLURM
-# Usage: sub_eip <reactant_A.inp> <product_B.inp> [slurm_options]
+# sub_eip — 提交 iEIP 的 QM（DFT）过渡态搜索到 SLURM
 #
-# iEIP will iteratively run ORCA single-point and frequency calculations
-# to locate the transition state between the two input structures.
+# 用法: sub_eip [--engine orca|g09|g16] <reactant> <product> [sbatch 参数]
 #
-# Portable version: paths resolved relative to the package root.
-# Overridable via environment variables:
-#   ORCA_BIN        ORCA executable (default: /opt/orca/current/orca)
-#   SLURM_PARTITION partition name (default: compute)
-#   SLURM_MEM       memory (default: 26G)
-#   SLURM_TIME      walltime (default: 168:00:00)
-#   SLURM_CPUS      cpus per task (default: 10)
+#   引擎 → 代码目录       → 输入格式
+#   ---------------------------------------------------------------
+#   orca  → <repo>/iEIP/       → .inp   (ORCA 版 iEIP，中间文件 .out/.engrad/.gbw)
+#   g09   → <repo>/iEIP-gauss/ → .gjf   (Gaussian 版 iEIP，中间文件 .log/.fchk/.chk)
+#   g16   → <repo>/iEIP-gauss/ → .gjf   (同上，主程序切到 g16)
 #
-# Requirements on the target machine: system python3 with numpy/scipy,
-# and an ORCA installation >= 5.0.4 (6.x recommended; tested with 6.1.1).
+#   默认 orca（与历史行为一致）。两个输入文件原子顺序必须一致。
+#   .gjf 路由行要求含 "force" 和 "nosymm"（见 iEIP-gauss/README.md）。
+#
+# 环境变量:
+#   EIP_ENGINE      orca | g09 | g16          (默认 orca)
+#   ORCA_BIN        ORCA 可执行文件            (默认 /opt/orca/current/orca)
+#   GAUSS_BIN       Gaussian 主程序 (g09/g16)  (默认从 PATH 找; 也认 --gauss-bin)
+#   GAUSS_PROFILE   可选, Gaussian 环境脚本     (如 /opt/g16/bsd/g16.profile)
+#   SLURM_PARTITION / SLURM_CPUS / SLURM_MEM / SLURM_TIME
 #=============================================================================
 set -e
 
-if [ $# -lt 2 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    echo "Usage: sub_eip <reactant_A.inp> <product_B.inp> [sbatch_options]"
-    echo ""
-    echo "Submit an iEIP transition state search to SLURM."
-    exit 0
-fi
+usage() {
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+    exit "${1:-0}"
+}
 
+# ---- 解析 --engine / --gauss-bin, 其余位置参数照旧 ----
+ENGINE="${EIP_ENGINE:-orca}"
+GAUSS_BIN_ARG=""
+POS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage 0 ;;
+        --engine)  ENGINE="${2:-}"; shift 2 ;;
+        --gauss-bin) GAUSS_BIN_ARG="${2:-}"; shift 2 ;;
+        --) shift; POS+=("$@"); break ;;
+        *) POS+=("$1"); shift ;;
+    esac
+done
+set -- "${POS[@]}"
+
+case "$ENGINE" in
+    orca|g09|g16) ;;
+    *) echo "ERROR: --engine 只支持 orca|g09|g16 (收到 '$ENGINE')" >&2; usage 1 ;;
+esac
+
+if [ $# -lt 2 ]; then usage 1; fi
 INPUT_A="$1"
 INPUT_B="$2"
-shift 2  # remaining args go to sbatch
+shift 2   # 剩下的给 sbatch
 
-# Validate input files
-if [ ! -f "$INPUT_A" ]; then
-    echo "ERROR: Input '$INPUT_A' not found."
-    exit 1
-fi
-if [ ! -f "$INPUT_B" ]; then
-    echo "ERROR: Input '$INPUT_B' not found."
-    exit 1
-fi
+# ---- 引擎相关配置 ----
+PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PARTITION=${SLURM_PARTITION:-compute}
+
+case "$ENGINE" in
+    orca)
+        I_EIP_PATH=${I_EIP_PATH:-$PKG_ROOT/iEIP}
+        EXT_IN=".inp"
+        CPUS=${SLURM_CPUS:-10}
+        MEM=${SLURM_MEM:-26G}
+        TIME=${SLURM_TIME:-168:00:00}
+        ;;
+    g09|g16)
+        I_EIP_PATH=${I_EIP_PATH:-$PKG_ROOT/iEIP-gauss}
+        EXT_IN=".gjf"
+        CPUS=${SLURM_CPUS:-10}
+        MEM=${SLURM_MEM:-20G}
+        TIME=${SLURM_TIME:-168:00:00}
+        ;;
+esac
+
+# ---- 输入校验 ----
+for f in "$INPUT_A" "$INPUT_B"; do
+    if [ ! -f "$f" ]; then echo "ERROR: 输入文件不存在: $f" >&2; exit 1; fi
+    case "$f" in
+        *"$EXT_IN") ;;
+        *) echo "ERROR: $ENGINE 引擎要 $EXT_IN 输入, 收到 '$f'" >&2
+           case "$ENGINE" in
+               orca) echo "       (.gjf → .inp 可用 scripts/gjf2inp 或自行转换)" >&2 ;;
+               *)    echo "       ORCA .inp 不能直接给 Gaussian 用, 请提供 .gjf" >&2 ;;
+           esac
+           exit 1 ;;
+    esac
+done
 
 INPUT_A_ABS=$(realpath "$INPUT_A")
 INPUT_B_ABS=$(realpath "$INPUT_B")
 INPUT_DIR=$(dirname "$INPUT_A_ABS")
-JOB_NAME=$(basename "$INPUT_A" .inp | sed 's/_A$//')_eip
+JOB_NAME=$(basename "$INPUT_A" "$EXT_IN" | sed 's/_A$//')_eip
 
-# ---- Configuration (package-relative, overridable) ----
-PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-I_EIP_PATH=${I_EIP_PATH:-$PKG_ROOT/iEIP}
-ORCA_BIN=${ORCA_BIN:-/opt/orca/current/orca}
-
-PARTITION=${SLURM_PARTITION:-compute}
-CPUS=${SLURM_CPUS:-10}
-MEM=${SLURM_MEM:-26G}
-TIME=${SLURM_TIME:-168:00:00}
-
-if [ ! -x "$ORCA_BIN" ]; then
-    echo "ERROR: ORCA not found at $ORCA_BIN"
-    echo "       Set ORCA_BIN=/path/to/orca to point at the machine's ORCA."
-    echo "       (ORCA >= 5.0.4 required; the bundled 6.1.1 tarball is in"
-    echo "        $PKG_ROOT/orca/ as a fallback.)"
-    exit 1
+# ---- 二进制预检 + 运行期环境块 ----
+if [ "$ENGINE" = "orca" ]; then
+    ORCA_BIN=${ORCA_BIN:-/opt/orca/current/orca}
+    if [ ! -x "$ORCA_BIN" ]; then
+        echo "ERROR: ORCA 不存在或不可执行: $ORCA_BIN" >&2
+        echo "       export ORCA_BIN=/path/to/orca   (ORCA >= 5.0.4)" >&2
+        exit 1
+    fi
+    ENV_BLOCK="export ORCA_BIN=$ORCA_BIN
+# OpenMPI (按目标机调整; bundled ORCA shared_openmpi418 需要 OpenMPI 4.1.x)
+export PATH=/usr/lib64/openmpi/bin:\$PATH
+export LD_LIBRARY_PATH=/usr/lib64/openmpi/lib:\$LD_LIBRARY_PATH
+export OMPI_MCA_rmaps_base_oversubscribe=1
+export OMPI_MCA_btl=^openib,self,vader
+export OMPI_MCA_orte_default_hostfile=/dev/null"
+else
+    # g09 / g16: --gauss-bin > GAUSS_BIN > PATH
+    GAUSS_BIN="${GAUSS_BIN_ARG:-${GAUSS_BIN:-}}"
+    if [ -z "$GAUSS_BIN" ]; then
+        GAUSS_BIN=$(command -v "$ENGINE" || true)
+    fi
+    if [ -z "$GAUSS_BIN" ] || [ ! -x "$GAUSS_BIN" ]; then
+        echo "ERROR: 找不到 $ENGINE 可执行文件" >&2
+        echo "       指定路径后重试:  export GAUSS_BIN=/path/to/$ENGINE" >&2
+        echo "       或:              sub_eip --engine $ENGINE --gauss-bin /path/to/$ENGINE ..." >&2
+        exit 1
+    fi
+    ENV_BLOCK="export GAUSS_BIN=$GAUSS_BIN
+export PATH=$(dirname "$GAUSS_BIN"):\$PATH
+# 若目标机的 Gaussian 需要官方 profile (尤其 G16), 设置 GAUSS_PROFILE 即可
+[ -n \"\${GAUSS_PROFILE:-}\" ] && source \"\$GAUSS_PROFILE\" || true"
 fi
 
-# Create temp SLURM script
+# ---- 生成作业脚本 ----
 SCRIPT=$(mktemp /tmp/sub_eip_XXXXXX.sh)
 trap "rm -f $SCRIPT" EXIT
 
@@ -79,42 +141,40 @@ cat > "$SCRIPT" << 'SLURMSCRIPT'
 #SBATCH --error=JOBNAME_PLACEHOLDER_%j.err
 #SBATCH --chdir=WORKDIR_PLACEHOLDER
 
-# ---- Environment ----
-export ORCA_BIN=ORCA_BIN_PLACEHOLDER
+# ---- 运行环境 ----
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+ENV_BLOCK_PLACEHOLDER
 
-# OpenMPI (adjust if the machine's ORCA was built against a different MPI;
-# the bundled ORCA 6.1.1 shared_openmpi418 needs OpenMPI 4.1.x runtime)
-export PATH=/usr/lib64/openmpi/bin:$PATH
-export LD_LIBRARY_PATH=/usr/lib64/openmpi/lib:$LD_LIBRARY_PATH
-export OMPI_MCA_rmaps_base_oversubscribe=1
-export OMPI_MCA_btl=^openib,self,vader
-export OMPI_MCA_orte_default_hostfile=/dev/null
-
+# ---- iEIP 代码 ----
 I_EIP_PATH=I_EIP_PATH_PLACEHOLDER
-export PATH=$I_EIP_PATH:$PATH
 export PYTHONPATH=$I_EIP_PATH:$PYTHONPATH
 
 echo "=============================================="
-echo "  iEIP TS Search (DFT/ORCA)"
+echo "  iEIP TS Search — engine: ENGINE_PLACEHOLDER"
 echo "  Job name: JOBNAME_PLACEHOLDER"
 echo "  Node: $(hostname)"
 echo "  CPUs: $SLURM_CPUS_PER_TASK"
-echo "  ORCA: $ORCA_BIN"
+echo "  Code: $I_EIP_PATH"
 echo "  Started: $(date)"
 echo "  Input A: INPUTA_PLACEHOLDER"
 echo "  Input B: INPUTB_PLACEHOLDER"
 echo "=============================================="
 
 cd WORKDIR_PLACEHOLDER
-python3 -u $I_EIP_PATH/iEIP.py INPUTA_PLACEHOLDER INPUTB_PLACEHOLDER 2>&1 | tee iEIP_output.log
+python3 -u $I_EIP_PATH/iEIP.py INPUTA_PLACEHOLDER INPUTB_PLACEHOLDER ENGINE_ARG_PLACEHOLDER 2>&1 | tee iEIP_output.log
 
 echo "=============================================="
 echo "  Finished: $(date)"
 echo "=============================================="
 SLURMSCRIPT
 
-# Substitute placeholders
+# ENGINE_ARG: 让 iEIP.py 也显式知道用哪个主程序（Gaussian 版会据此解析 --engine）
+ENGINE_ARG=""
+if [ "$ENGINE" = "g09" ] || [ "$ENGINE" = "g16" ]; then
+    ENGINE_ARG="--engine $ENGINE"
+fi
+
+# ---- 占位符替换 ----
 sed -i "s|JOBNAME_PLACEHOLDER|$JOB_NAME|g" "$SCRIPT"
 sed -i "s|WORKDIR_PLACEHOLDER|$INPUT_DIR|g" "$SCRIPT"
 sed -i "s|PARTITION_PLACEHOLDER|$PARTITION|g" "$SCRIPT"
@@ -122,16 +182,28 @@ sed -i "s|CPUS_PLACEHOLDER|$CPUS|g" "$SCRIPT"
 sed -i "s|MEM_PLACEHOLDER|$MEM|g" "$SCRIPT"
 sed -i "s|TIME_PLACEHOLDER|$TIME|g" "$SCRIPT"
 sed -i "s|I_EIP_PATH_PLACEHOLDER|$I_EIP_PATH|g" "$SCRIPT"
-sed -i "s|ORCA_BIN_PLACEHOLDER|$ORCA_BIN|g" "$SCRIPT"
 sed -i "s|INPUTA_PLACEHOLDER|$INPUT_A_ABS|g" "$SCRIPT"
 sed -i "s|INPUTB_PLACEHOLDER|$INPUT_B_ABS|g" "$SCRIPT"
+sed -i "s|ENGINE_PLACEHOLDER|$ENGINE|g" "$SCRIPT"
+sed -i "s|ENGINE_ARG_PLACEHOLDER|$ENGINE_ARG|g" "$SCRIPT"
+# 环境块是多行, 用 python 替换避免 sed 处理换行
+python3 - "$SCRIPT" << PYEOF
+import sys
+p = sys.argv[1]
+s = open(p).read().replace('ENV_BLOCK_PLACEHOLDER', '''$ENV_BLOCK''')
+open(p, 'w').write(s)
+PYEOF
 
-echo "Submitting iEIP (DFT/ORCA) job: $JOB_NAME"
-echo "  Partition: $PARTITION"
-echo "  CPUs: $CPUS"
-echo "  Memory: $MEM"
-echo "  ORCA: $ORCA_BIN"
-echo "  Reactant A: $(basename $INPUT_A)"
-echo "  Product B:  $(basename $INPUT_B)"
+echo "Submitting iEIP job: $JOB_NAME  (engine: $ENGINE)"
+echo "  Partition : $PARTITION"
+echo "  CPUs/Mem   : $CPUS / $MEM   (time $TIME)"
+echo "  Code       : $I_EIP_PATH"
+if [ "$ENGINE" = "orca" ]; then
+    echo "  ORCA       : $ORCA_BIN"
+else
+    echo "  Gaussian   : $GAUSS_BIN"
+fi
+echo "  Reactant A : $(basename "$INPUT_A")"
+echo "  Product B  : $(basename "$INPUT_B")"
 
 sbatch "$@" "$SCRIPT"

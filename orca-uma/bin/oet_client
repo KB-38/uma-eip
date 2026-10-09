@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+import sys
+from oet.server_client.client import client
+if __name__ == '__main__':
+    sys.argv[0] = sys.argv[0].removesuffix('.exe')
+    sys.exit(client())
