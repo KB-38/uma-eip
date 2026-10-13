@@ -26,7 +26,7 @@ solvation:
   method: alpb             # GFN2-xTB ALPB, additive to UMA: E = E_UMA + (E_ALPB - E_gas)
 
 orca:
-  nprocs: 4
+  nprocs: ${ORCA_NPROCS:-4}   # 用常驻服务时 ORCA 只是驱动, 给 1 就够
   maxcore: 2000            # MB per core
   # Optimization / NEB-TS / frequency keywords driven through the ExtOpt interface:
   opt_keywords: "ExtOpt OPT"
@@ -38,5 +38,8 @@ jobs:
   default_fmax: 0.0003     # Eh/bohr, ORCA default convergence
 
 server:
-  host: 127.0.0.1          # oet_server 监听地址 (与 run_*.sh / start_server.sh 一致)
-  port: 8888
+  host: ${OET_HOST:-127.0.0.1}   # oet_server 监听地址 (与 run_*.sh / start_server.sh 一致)
+  port: ${OET_PORT:-8888}
+  # use_server: auto = 探测到服务就用它 (推荐, 模型只加载一次);
+  #             yes  = 强制用 (没服务就报错); no = 强制 standalone (每次重载模型, 慢)
+  use_server: ${OET_USE_SERVER:-auto}

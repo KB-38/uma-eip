@@ -1,0 +1,166 @@
+#!/bin/bash
+#=============================================================================
+# sub_mlp — 提交「直接用 MLP（UMA/MACE/xtb）算结构」到 SLURM
+#
+# 用法: sub_mlp [--engine uma|mace|xtb] <opt|freq> <structure.xyz> [选项] [sbatch 参数]
+#
+#   opt    优化到极小点   → mlp_opt.py     (中间体/反应物/产物)
+#   freq   数值频率验证   → mlp_freq.py    (0 虚频=极小点, 1=TS)
+#
+#   过渡态请用: sub_uma_eip（iEIP 找 TS）/ sella_refine.py（精修）
+#               / orca-uma/scripts/run_ts.sh（ORCA OptTS 跑 UMA 面）
+#
+# 其余选项原样转给 mlp_opt.py / mlp_freq.py（--charge --spin --fmax --steps
+# --delta --model-path --device --out 等）。
+#
+# 环境变量:
+#   EIP_ENGINE      uma(默认) | mace | xtb
+#   UMA_MODEL       UMA 模型路径 (默认 <repo>/MLP/UMA/uma-s-1p1.pt)
+#   MLP_ENV         Python 环境 (默认 <repo>/envs/mlp_eip_pack)
+#   SLURM_PARTITION / SLURM_CPUS / SLURM_MEM / SLURM_TIME
+#   频率作业默认 48h（100 原子数值 Hessian ≈ 25 min，留足余量）
+#=============================================================================
+set -e
+
+usage() {
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+    exit "${1:-0}"
+}
+
+# 参数约定:  --engine 取后端; 前两个位置参数 = <opt|freq> <xyz>;
+#            其余参数原样转给 mlp_opt.py/mlp_freq.py;
+#            "--" 之后的参数转给 sbatch (如 -- --qos=high)
+ENGINE="${EIP_ENGINE:-${EIP_MODEL:-uma}}"
+ARGS=(); SBATCH_OPTS=(); seen_sep=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage 0 ;;
+        --engine)  ENGINE="${2:-}"; shift 2 ;;
+        --)        seen_sep=1; shift ;;
+        *)         if [ $seen_sep -eq 1 ]; then SBATCH_OPTS+=("$1"); else ARGS+=("$1"); fi; shift ;;
+    esac
+done
+set -- "${ARGS[@]}"
+
+MODE="${1:-}"
+XYZ="${2:-}"
+if [ -z "$MODE" ] || [ -z "$XYZ" ]; then usage 1; fi
+shift 2
+EXTRA=("$@")
+
+case "$MODE" in opt|freq) ;; *) echo "ERROR: 模式只能是 opt 或 freq (收到 '$MODE')" >&2; usage 1 ;; esac
+[ -f "$XYZ" ] || { echo "ERROR: 输入不存在: $XYZ" >&2; exit 1; }
+case "$ENGINE" in
+    uma|mace|xtb) ;;
+    orca|g09|g16|gaussian*) echo "ERROR: '$ENGINE' 是 QM 引擎, 请用 scripts/sub_eip" >&2; exit 1 ;;
+    *) echo "ERROR: --engine 只支持 uma|mace|xtb (收到 '$ENGINE')" >&2; exit 1 ;;
+esac
+
+PKG_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+I_EIP_PATH=${I_EIP_PATH:-$PKG_ROOT/iEIP}
+UMA_MODEL=${UMA_MODEL:-$PKG_ROOT/MLP/UMA/uma-s-1p1.pt}
+MLP_ENV=${MLP_ENV:-$PKG_ROOT/envs/mlp_eip_pack}
+
+PARTITION=${SLURM_PARTITION:-compute}
+CPUS=${SLURM_CPUS:-4}
+MEM=${SLURM_MEM:-8G}
+if [ "$MODE" = "freq" ]; then
+    TIME=${SLURM_TIME:-48:00:00}     # 数值 Hessian 是 6N 次力评估, 给足
+else
+    TIME=${SLURM_TIME:-24:00:00}
+fi
+
+MODELPATH_ARG=""
+if [ "$ENGINE" = "uma" ] || [ "$ENGINE" = "mace" ]; then
+    if [ ! -f "$UMA_MODEL" ]; then
+        echo "ERROR: 模型不存在: $UMA_MODEL (设 UMA_MODEL=... 覆盖)" >&2
+        exit 1
+    fi
+    MODELPATH_ARG="--model-path $UMA_MODEL"
+fi
+if [ ! -x "$MLP_ENV/bin/python3" ]; then
+    echo "ERROR: Python 环境不存在: $MLP_ENV" >&2
+    echo "       解压 conda-pack 环境, 或 export MLP_ENV=/path/to/env" >&2
+    exit 1
+fi
+
+XYZ_ABS=$(realpath "$XYZ")
+WORKDIR=$(dirname "$XYZ_ABS")
+JOB_NAME=$(basename "$XYZ" .xyz)_$MODE
+
+SCRIPT=$(mktemp /tmp/sub_mlp_XXXXXX.sh)
+trap "rm -f $SCRIPT" EXIT
+
+cat > "$SCRIPT" << 'SLURMSCRIPT'
+#!/bin/bash
+#SBATCH --job-name=JOBNAME_PLACEHOLDER
+#SBATCH --partition=PARTITION_PLACEHOLDER
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=CPUS_PLACEHOLDER
+#SBATCH --mem=MEM_PLACEHOLDER
+#SBATCH --time=TIME_PLACEHOLDER
+#SBATCH --output=JOBNAME_PLACEHOLDER_%j.out
+#SBATCH --error=JOBNAME_PLACEHOLDER_%j.err
+#SBATCH --chdir=WORKDIR_PLACEHOLDER
+
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export MKL_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export NUMEXPR_NUM_THREADS=$SLURM_CPUS_PER_TASK
+
+MLP_ENV=MLP_ENV_PLACEHOLDER
+export PATH=$MLP_ENV/bin:$PATH
+unset PYTHONHOME 2>/dev/null || true
+unset CONDA_PREFIX 2>/dev/null || true
+
+PKG_ROOT=PKG_ROOT_PLACEHOLDER
+export PYTHONPATH=$PKG_ROOT/iEIP:${PYTHONPATH:-}
+
+echo "=============================================="
+echo "  MLP MODE_PLACEHOLDER — engine ENGINE_PLACEHOLDER"
+echo "  Job: JOBNAME_PLACEHOLDER    Node: $(hostname)    CPUs: $SLURM_CPUS_PER_TASK"
+echo "  Started: $(date)"
+echo "  Input: XYZ_PLACEHOLDER"
+echo "=============================================="
+
+cd WORKDIR_PLACEHOLDER
+python3 -u $PKG_ROOT/scripts/mlp_MODE_PLACEHOLDER.py XYZ_PLACEHOLDER \
+    --engine ENGINE_PLACEHOLDER MODELPATH_ARG_PLACEHOLDER EXTRA_PLACEHOLDER \
+    2>&1 | tee JOBNAME_PLACEHOLDER_slurm.log
+
+echo "=============================================="
+echo "  Finished: $(date)"
+echo "=============================================="
+SLURMSCRIPT
+
+sed -i "s|JOBNAME_PLACEHOLDER|$JOB_NAME|g" "$SCRIPT"
+sed -i "s|MODE_PLACEHOLDER|$MODE|g" "$SCRIPT"
+sed -i "s|ENGINE_PLACEHOLDER|$ENGINE|g" "$SCRIPT"
+sed -i "s|WORKDIR_PLACEHOLDER|$WORKDIR|g" "$SCRIPT"
+sed -i "s|PARTITION_PLACEHOLDER|$PARTITION|g" "$SCRIPT"
+sed -i "s|CPUS_PLACEHOLDER|$CPUS|g" "$SCRIPT"
+sed -i "s|MEM_PLACEHOLDER|$MEM|g" "$SCRIPT"
+sed -i "s|TIME_PLACEHOLDER|$TIME|g" "$SCRIPT"
+sed -i "s|MLP_ENV_PLACEHOLDER|$MLP_ENV|g" "$SCRIPT"
+sed -i "s|PKG_ROOT_PLACEHOLDER|$PKG_ROOT|g" "$SCRIPT"
+sed -i "s|XYZ_PLACEHOLDER|$XYZ_ABS|g" "$SCRIPT"
+sed -i "s|MODELPATH_ARG_PLACEHOLDER|$MODELPATH_ARG|g" "$SCRIPT"
+# 额外参数可能含特殊字符, 用 python 替换避免 sed 转义问题
+python3 - "$SCRIPT" "${EXTRA[@]:-}" << 'PYEOF'
+import sys
+p, extra = sys.argv[1], ' '.join(sys.argv[2:])
+s = open(p).read().replace('EXTRA_PLACEHOLDER', extra)
+open(p, 'w').write(s)
+PYEOF
+
+echo "Submitting MLP $MODE: $JOB_NAME  (engine: $ENGINE)"
+echo "  Partition : $PARTITION"
+echo "  CPUs/Mem  : $CPUS / $MEM   (time $TIME)"
+echo "  Python    : $MLP_ENV/bin/python3"
+echo "  脚本      : scripts/mlp_$MODE.py"
+echo "  输入      : $XYZ_ABS"
+echo "  工作目录  : $WORKDIR"
+[ -n "${EXTRA[*]:-}" ] && echo "  传给脚本  : ${EXTRA[*]}"
+[ -n "${SBATCH_OPTS[*]:-}" ] && echo "  传给sbatch: ${SBATCH_OPTS[*]}"
+
+sbatch ${SBATCH_OPTS[@]+"${SBATCH_OPTS[@]}"} "$SCRIPT"

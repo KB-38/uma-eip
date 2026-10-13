@@ -33,6 +33,19 @@ if [ ! -x "$PY" ]; then
 fi
 echo ">>> Python 环境: $PY  ($("$PY" --version 2>&1))"
 
+# ---- 保护: 别覆盖环境里已有的 oet 安装 (可能是别的项目在用) ----
+_OET_SHOW=$("$PY" -m pip show oet 2>/dev/null || true)
+EXISTING_OET=$(printf '%s\n' "$_OET_SHOW" | awk -F': ' '/^Editable project location/ {print $2}' | head -1)
+[ -z "$EXISTING_OET" ] && EXISTING_OET=$(printf '%s\n' "$_OET_SHOW" | awk -F': ' '/^Location/ {print $2}' | head -1)
+if [ -n "$EXISTING_OET" ] && [ "$EXISTING_OET" != "$VENDOR" ] && [ -z "${OET_FORCE:-}" ]; then
+    echo "ERROR: 该环境里已有一个 oet 安装, 指向别处:" >&2
+    echo "         $EXISTING_OET" >&2
+    echo "       继续会把它覆盖成 $VENDOR —— 如果那个安装还有别的项目在用, 会打断它们。" >&2
+    echo "       换一个环境:  bash setup.sh /path/to/another/env" >&2
+    echo "       确实要覆盖:  OET_FORCE=1 bash setup.sh \"$VENV\"" >&2
+    exit 1
+fi
+
 # ---- 1. 取上游源码 ----
 mkdir -p "$HERE/vendor"
 if [ -d "$VENDOR/.git" ]; then

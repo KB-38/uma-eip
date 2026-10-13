@@ -45,6 +45,65 @@ python3 scripts/test_engine.py --engine all --skip-missing    # 体检模式
 它用内置的水分子把 `init_input → generate_input → run → get_energy → get_force →
 get_hess` 整条链路走一遍，逐步打印 PASS/FAIL 与耗时。
 
+## 运行与投递作业速查
+
+三种路线 × 两种跑法（前台直接跑 / 投 SLURM）。脚本都支持 `--help`。
+`<repo>` = 本仓库根目录。
+
+### A. 直接用 MLP 算（UMA/MACE/xtb，不进任何 QM 程序）
+
+| 目标 | 前台 | 投 SLURM |
+|------|------|----------|
+| 优化到极小点（中间体/端点） | `scripts/mlp_opt.py mol.xyz` | `scripts/sub_mlp opt mol.xyz` |
+| 数值频率（0 虚频=极小点, 1=TS） | `scripts/mlp_freq.py mol.xyz` | `scripts/sub_mlp freq mol.xyz` |
+
+```bash
+# 需要 MLP 环境 (conda-pack 解压目录或 conda 环境)
+export MLP_ENV=<repo>/envs/mlp_eip_pack        # 或用你的 conda 环境路径
+export HF_HUB_OFFLINE=1                        # 离线加载本地模型
+
+python3 scripts/mlp_opt.py  mol.xyz --engine uma          # 也支持 mace / xtb
+python3 scripts/mlp_freq.py mol_opt.xyz                   # 产物 mol_opt_freq.txt
+./scripts/sub_mlp freq mol.xyz --charge 0 --spin 2        # 投作业 (默认 4核/8G/48h)
+```
+
+产物：`<名字>_opt.xyz`、`opt.traj`、`opt.log`；频率另有 `<名字>_freq.txt`
+和 `<名字>.hess_mlp`（可直接喂 `scripts/mlp_hess_to_orca.py`）。
+
+### B. iEIP 找过渡态
+
+| 目标 | 前台 | 投 SLURM |
+|------|------|----------|
+| UMA/xtb 找 TS（主力，快） | `iEIP/run_iEIP_mlp A.xyz B.xyz` | `scripts/sub_uma_eip A.xyz B.xyz` |
+| Sella 精修成一阶鞍点 | `scripts/sella_refine.py <体系目录> --internal` | `scripts/batch_sella.sh combos.txt 2 4` |
+| QM（ORCA/G09/G16）的 DFT 面找 TS | `iEIP-gauss/run_iEIP A.gjf B.gjf --engine g16` | `scripts/sub_eip --engine g16 A.gjf B.gjf` |
+
+```bash
+./scripts/sub_uma_eip --engine uma A.xyz B.xyz     # 默认 uma; 也支持 --engine xtb
+./scripts/sub_eip --engine orca A.inp B.inp        # ORCA 版 (.inp)
+./scripts/sub_eip --engine g16  A.gjf B.gjf        # Gaussian 版 (.gjf)
+```
+
+### C. ORCA 驱动 UMA（论文路线：ORCA 的优化器/NEB-TS/OptTS 跑 UMA 面）
+
+先 `bash orca-uma/setup.sh` 装好 oet（详见 [orca-uma/README.md](orca-uma/README.md)）。
+
+| 目标 | 前台 | 投 SLURM（服务自启） |
+|------|------|---------------------|
+| 几何优化 | `orca-uma/scripts/run_opt.sh mol.xyz` | `orca-uma/scripts/sub_orca_uma.sh opt mol.xyz` |
+| 过渡态精修（OptTS） | `.../run_ts.sh ts_guess.xyz` | `... sub_orca_uma.sh ts ts_guess.xyz` |
+| NEB-TS 找 TS | `.../run_nebts.sh A.xyz B.xyz` | `... sub_orca_uma.sh nebts A.xyz B.xyz` |
+| 数值频率 | `.../run_freq.sh mol.xyz` | `... sub_orca_uma.sh freq mol.xyz` |
+| 加 GFN2-xTB ALPB 溶剂化 | 任意命令加 `--solvent toluene` | 同左 |
+
+```bash
+# 前台跑: 想让 UMA 只加载一次, 要先起常驻服务 (否则每次调用重载模型 ~10 s)
+bash orca-uma/scripts/start_server.sh -n 6
+bash orca-uma/scripts/run_nebts.sh A.xyz B.xyz --name ts1 --solvent THF
+# 投 SLURM: 服务在作业内自启, 不用手动
+bash orca-uma/scripts/sub_orca_uma.sh nebts A.xyz B.xyz --name ts1 --images 8
+```
+
 ## 仓库结构
 
 ```
@@ -66,8 +125,11 @@ uma-eip/
 │   ├── patches/ config/ bin/ scripts/ src/  ← 优化/NEB-TS/频率 工作流
 │   └── README.md
 ├── scripts/
-│   ├── sub_uma_eip          ← SLURM 提交: 快驱动 (--engine uma|mace|xtb)
-│   ├── sub_eip              ← SLURM 提交: QM 驱动 (--engine orca|g09|g16)
+│   ├── mlp_opt.py           ← ★ 直接用 MLP 优化到极小点 (UMA/mace/xtb)
+│   ├── mlp_freq.py          ← ★ 直接用 MLP 算数值频率 (虚频数判驻点)
+│   ├── sub_mlp              ← SLURM 提交: 上面两个 (sub_mlp opt|freq x.xyz)
+│   ├── sub_uma_eip          ← SLURM 提交: iEIP 找 TS (--engine uma|mace|xtb)
+│   ├── sub_eip              ← SLURM 提交: iEIP+QM 找 TS (--engine orca|g09|g16)
 │   ├── test_engine.py       ← ★ 任意引擎冒烟测试 (换新机器先跑这个)
 │   ├── sella_refine.py      ← 单体系: Sella 把 TS 猜测精修成一阶鞍点
 │   ├── batch_sella.sh       ← 批量 Sella 精修 (可续跑)

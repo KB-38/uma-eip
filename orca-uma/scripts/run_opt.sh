@@ -15,10 +15,12 @@ PY=${MLP_ENV:-$WF_ROOT/../envs/mlp_eip_pack}/bin/python3
 XYZ="${1:?Usage: run_opt.sh <structure.xyz> [--solvent SOLVENT] [--name NAME]}"; shift
 SOLVENT=""
 NAME=""
+USE_SERVER="None"        # None = 自动探测常驻服务; False = 强制 standalone
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --solvent) SOLVENT="$2"; shift 2 ;;
         --name) NAME="$2"; shift 2 ;;
+        --standalone) USE_SERVER="False"; shift ;;
         *) echo "Unknown arg: $1"; exit 1 ;;
     esac
 done
@@ -27,7 +29,10 @@ NAME="${NAME:-$(basename "$XYZ" .xyz)_opt}"
 $PY - << PYEOF
 from pathlib import Path
 from uma_workflow.jobs import prepare_job, run_job
-job_dir = prepare_job("$NAME", Path("$XYZ").resolve(), job="opt", solvent="$SOLVENT" or None)
+job_dir = prepare_job("$NAME", Path("$XYZ").resolve(), job="opt",
+                      solvent="$SOLVENT" or None,
+                      use_server={"auto" if "$USE_SERVER" == "None" else
+                                  ("yes" if "$USE_SERVER" == "True" else "no")})
 result = run_job(job_dir)
 print(result.stdout[-4000:] if result.stdout else "")
 if result.returncode != 0:
