@@ -17,11 +17,20 @@
     --save-hess FILE        保存 Hessian (默认 <名字>.hess_mlp)
     --all                   打印全部 3N 个频率 (默认只打印摘要)
     --top N                 摘要里打印最低的 N 个模 (默认 12)
+    --opt                   先 BFGS 优化再算频率 (仅极小点用; TS 验证不要加)
+    --fmax F                BFGS 收敛判据, eV/Å (默认 0.005)
 
-产物: <名字>_freq.txt (完整频率表), <名字>.hess_mlp (Hessian, code 单位)
+产物: <名字>_freq.txt (完整频率表), <名字>.hess_mlp (Hessian, code 单位),
+      <名字>_opt.xyz (仅 --opt), <名字>.mode-<n>.xyz (虚频模的动画轨迹),
+      <名字>.hess_partial.npz (断点续算进度, 正常结束自动删除)
 
-成本: 数值 Hessian 需要 6N 次力评估。100 原子 ≈ 600 次 ≈ 4 线程 20-25 分钟
-      (xtb 后端有解析 Hessian 通路, 快得多)。
+成本: 数值 Hessian 需要 6N 次力评估。实测 (mlp_eip, CPU, 2026-10-14):
+      22 原子 0.4 s/次 ≈ 1 分钟; 132 原子 3 s/次 ≈ 35 分钟
+      (100 原子空载 4 线程约 20-25 分钟, 机器负载重时再多 ~1.5×)。
+      **线程数别超过空闲核数** —— 负载机器上给 8 线程会剧烈变慢
+      (实测 104 原子: 4 线程 3.1 s/次 vs 8 线程 42 s/次, 慢 13×)。
+      中断后重跑会自动从 <名字>.hess_partial.npz 续算。
+      (xtb 后端有解析 Hessian 通路, 快得多)
 """
 import argparse
 import os
@@ -38,6 +47,7 @@ BOHR2ANGS = 0.529177249
 #   = sqrt(1.602176634e-19 / 1e-20 / 1.66053906660e-27) / (2π · 2.99792458e10)
 EV_A2_AMU_TO_CM = 521.4708
 IMAG_THRESHOLD = -0.01      # eV/Å², 判虚频 (与 iEIP_mlp.py 的约定一致)
+ZPE_EV_PER_CM = 1.239841984e-4   # h·c: 每 cm⁻¹ 的 eV 数 (ZPE = Σ ½hν)
 
 
 def build_calculator(args):
@@ -49,11 +59,15 @@ def build_calculator(args):
                       device=args.device, charge=args.charge, spin=args.spin)
 
 
-def numerical_hessian_progress(atoms, ase_calc, delta, label='Hessian'):
+def numerical_hessian_progress(atoms, ase_calc, delta, label='Hessian',
+                               resume_path=None):
     """数值 Hessian (中央差分梯度) —— 与 MlpCalculator.numerical_hessian 同样的
     "code 单位"约定 (= 真实 Hartree/Bohr² × 27.2114), 但带进度输出。
 
     换算: H[eV/Å²] = H_code / Bohr2Angs²
+
+    resume_path: 若给出, 每 10 列把已完成部分存进该文件; 重跑时若存在且
+    原子数/步长一致, 自动从断点续算 (正常结束后删除该文件)。
     """
     work = atoms.copy()
     work.calc = ase_calc
@@ -61,9 +75,23 @@ def numerical_hessian_progress(atoms, ase_calc, delta, label='Hessian'):
     ndim = 3 * len(work)
     angs2bohr = 1.0 / BOHR2ANGS
     H = np.zeros((ndim, ndim))
+    start_col = 0
+    if resume_path and os.path.exists(resume_path):
+        try:
+            data = np.load(resume_path)
+            if (data['H'].shape == (ndim, ndim)
+                    and abs(float(data['delta']) - delta) < 1e-12):
+                H = data['H']
+                start_col = int(data['k'])
+                print('%s: 检测到断点, 从第 %d/%d 列继续 (%s)'
+                      % (label, start_col, ndim, resume_path))
+            else:
+                print('%s: 断点文件与当前计算不匹配, 忽略并重算' % label)
+        except Exception as e:
+            print('%s: 断点文件读取失败 (%s), 忽略并重算' % (label, e))
     t0 = time.time()
     print('%s: %d 原子 → %d 次位移 / %d 次力评估 ...' % (label, len(work), ndim, 2 * ndim))
-    for i in range(ndim):
+    for i in range(start_col, ndim):
         a, c = divmod(i, 3)
         for sign, slot in ((+1, 'fwd'), (-1, 'bwd')):
             pos = coords0.copy()
@@ -76,12 +104,38 @@ def numerical_hessian_progress(atoms, ase_calc, delta, label='Hessian'):
                 g_bwd = g
         H[:, i] = (g_fwd - g_bwd) / (2.0 * delta * angs2bohr)
         work.set_positions(coords0)
+        done = i + 1 - start_col
         if (i + 1) % max(1, ndim // 10) == 0 or i + 1 == ndim:
             el = time.time() - t0
-            print('  %3d%%  (%d/%d, 已用 %.1f min, 预计共 %.1f min)'
+            print('  %3d%%  (%d/%d, 已用 %.1f min, 预计还需 %.1f min)'
                   % (100 * (i + 1) / ndim, i + 1, ndim, el / 60,
-                     el / 60 * ndim / (i + 1)))
+                     el / 60 * (ndim - i - 1) / max(done, 1)))
+        if resume_path and ((i + 1) % 10 == 0 or i + 1 == ndim):
+            np.savez(resume_path, H=H, k=i + 1, delta=delta)
+    if resume_path and os.path.exists(resume_path):
+        os.remove(resume_path)
     return 0.5 * (H + H.T)
+
+
+def write_mode_traj(fname, atoms, eigvec, nimages=30, amp=0.5):
+    """把质量加权本征矢转回笛卡尔位移, 写成多帧 xyz 动画 (看虚频模怎么动)。
+
+    x(k) = x0 + sin(2πk/n) · d,  d 归一化到最大位移 amp Å。
+    """
+    m = np.repeat(atoms.get_masses(), 3)
+    d = (eigvec / np.sqrt(m)).reshape(-1, 3)       # 质量加权 → 笛卡尔方向
+    mx = np.abs(d).max()
+    if mx > 0:
+        d = d / mx * amp
+    syms = atoms.get_chemical_symbols()
+    pos = atoms.get_positions()
+    with open(fname, 'w') as fh:
+        for k in range(nimages):
+            s = np.sin(2.0 * np.pi * k / nimages)
+            fh.write('%d\nmode displacement step %d\n' % (len(atoms), k))
+            for sym, p, dd in zip(syms, pos, d):
+                fh.write('%s %12.6f %12.6f %12.6f\n'
+                         % (sym, p[0] + s * dd[0], p[1] + s * dd[1], p[2] + s * dd[2]))
 
 
 def main():
@@ -97,6 +151,10 @@ def main():
     ap.add_argument('--save-hess', default=None)
     ap.add_argument('--all', action='store_true')
     ap.add_argument('--top', type=int, default=12)
+    ap.add_argument('--opt', action='store_true',
+                    help='先 BFGS 优化到 --fmax 再算频率 (仅极小点; TS 验证不要加)')
+    ap.add_argument('--fmax', type=float, default=0.005,
+                    help='BFGS 收敛判据 eV/Å (默认 0.005)')
     args = ap.parse_args()
 
     from MlpCalculator import parse_xyz
@@ -114,6 +172,17 @@ def main():
 
     calc = build_calculator(args)
     atoms = calc._get_ase_atoms(els, np.asarray(coords))
+
+    if args.opt:
+        from ase.io import write as ase_write
+        from ase.optimize import BFGS
+        t0 = time.time()
+        BFGS(atoms, logfile=None).run(fmax=args.fmax)
+        opt_xyz = '%s_opt.xyz' % tag
+        ase_write(opt_xyz, atoms)
+        print('已优化到 fmax=%.4f eV/Å (%.1f s), 优化后结构: %s'
+              % (args.fmax, time.time() - t0, opt_xyz))
+
     e0 = atoms.get_potential_energy()
     f0 = np.asarray(atoms.get_forces())
     print('几何: E = %.6f eV, fmax = %.4f eV/Å' % (e0, np.abs(f0).max()))
@@ -124,7 +193,9 @@ def main():
         print('使用 %s 自带的 Hessian 通路 ...' % args.engine)
         H_code = compute(atoms)
     else:
-        H_code = numerical_hessian_progress(atoms, calc._calculator, args.delta)
+        H_code = numerical_hessian_progress(
+            atoms, calc._calculator, args.delta,
+            resume_path='%s.hess_partial.npz' % tag)
 
     hess_out = args.save_hess or ('%s.hess_mlp' % tag)
     np.savetxt(hess_out, H_code)
@@ -134,8 +205,10 @@ def main():
     H_ev = 0.5 * (H_code + H_code.T) / BOHR2ANGS ** 2
     m_coord = np.repeat(atoms.get_masses(), 3)     # 每个笛卡尔自由度一个质量
     mm = np.sqrt(np.outer(m_coord, m_coord))       # (3N, 3N) 质量权重
-    lam = np.linalg.eigvalsh(H_ev / mm)            # eV/Å²/amu
+    lam, vecs = np.linalg.eigh(H_ev / mm)          # eV/Å²/amu, 升序, 带本征矢
     freqs = np.sign(lam) * EV_A2_AMU_TO_CM * np.sqrt(np.abs(lam))
+    # 谐振近似零点能 (只用实频; 平动/转动 ~0 不影响)
+    zpe_ev = 0.5 * float(freqs[freqs > 0].sum()) * ZPE_EV_PER_CM
 
     n_imag = int((lam < IMAG_THRESHOLD).sum())
     lines = []
@@ -146,6 +219,13 @@ def main():
         fh.write('# mode  freq(cm^-1)   eigenvalue(eV/A^2/amu)\n')
         fh.write('\n'.join(lines) + '\n')
         fh.write('# 虚频数 (λ < %.2f eV/Å²): %d\n' % (IMAG_THRESHOLD, n_imag))
+
+    # 虚频模动画 (看反应坐标/翻转方向怎么动)
+    for i, l in enumerate(lam):
+        if l < IMAG_THRESHOLD:
+            fname = '%s.mode-%d.xyz' % (tag, i + 1)
+            write_mode_traj(fname, atoms, vecs[:, i])
+            print('虚频模动画: %s  (freq %.1f cm^-1)' % (fname, freqs[i]))
 
     print('----------------------------------------------')
     nzero = 5 if len(els) == 2 else 6               # 线性分子 5 个平动转动模
@@ -167,6 +247,8 @@ def main():
             print('  ' + ln)
     print('----------------------------------------------')
     print('虚频数: %d    (0=极小点, 1=一阶鞍点/TS, ≥2=高阶鞍点)' % n_imag)
+    print('ZPE (谐振): %.4f eV = %.2f kcal/mol = %.6f hartree'
+          % (zpe_ev, zpe_ev * 23.060548867, zpe_ev / 27.211386245988))
     print('完整频率表: %s_freq.txt' % tag)
     if n_imag == 0 and np.abs(f0).max() > 0.05:
         print('提示: 无虚频但残余力 %.3f eV/Å 较大 —— 先优化到 fmax<0.02 再算频率'

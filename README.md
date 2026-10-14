@@ -64,11 +64,14 @@ export HF_HUB_OFFLINE=1                        # 离线加载本地模型
 
 python3 scripts/mlp_opt.py  mol.xyz --engine uma          # 也支持 mace / xtb
 python3 scripts/mlp_freq.py mol_opt.xyz                   # 产物 mol_opt_freq.txt
+python3 scripts/mlp_freq.py mol.xyz --opt                 # 先 BFGS 优化再算频率
 ./scripts/sub_mlp freq mol.xyz --charge 0 --spin 2        # 投作业 (默认 4核/8G/48h)
 ```
 
-产物：`<名字>_opt.xyz`、`opt.traj`、`opt.log`；频率另有 `<名字>_freq.txt`
-和 `<名字>.hess_mlp`（可直接喂 `scripts/mlp_hess_to_orca.py`）。
+产物：`<名字>_opt.xyz`、`opt.traj`、`opt.log`；频率另有 `<名字>_freq.txt`、
+`<名字>.hess_mlp`（可直接喂 `scripts/mlp_hess_to_orca.py`）、每个虚频模的动画
+`<名字>.mode-<n>.xyz`，并打印谐振 ZPE；中断后重跑自动续算
+（`<名字>.hess_partial.npz`，正常结束自动删除）。
 
 ### B. iEIP 找过渡态
 
