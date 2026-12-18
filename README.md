@@ -172,9 +172,11 @@ export MLP_ENV=$(conda run -n mlp_eip python -c 'import sys,os; print(os.path.di
 envs/mlp_eip_pack/bin/python -c "import fairchem.core, torch, ase; print('ok')"
 ```
 
-### 2. UMA 模型
+### 2. UMA 模型（需先接受模型许可）
 
-把 `uma-s-1p1.pt` 放到 `MLP/UMA/`（下载方式见 [MLP/UMA/README.md](MLP/UMA/README.md)）。
+UMA 权重不随本仓库分发。请先在 [facebook/UMA](https://huggingface.co/facebook/UMA) 申请访问并接受
+**FAIR Chemistry License v1**，再把 `uma-s-1p1.pt` 放到 `MLP/UMA/`
+（步骤见 [MLP/UMA/README.md](MLP/UMA/README.md)）。使用 UMA 的论文须按该协议致谢，详见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
 ### 3. 找 TS
 
@@ -347,7 +349,7 @@ xtb 路径的两个已知坑（代码里已按此实现，换环境时别改回�
 
 | 文件 | 大小 | 获取方式 |
 |------|------|----------|
-| `MLP/UMA/uma-s-1p1.pt` | 1.1G | 见 [MLP/UMA/README.md](MLP/UMA/README.md) (旧机器 scp / HuggingFace `facebook/UMA`) |
+| `MLP/UMA/uma-s-1p1.pt` | 1.1G | 见 [MLP/UMA/README.md](MLP/UMA/README.md)（HF 申请并接受 FAIR Chemistry License v1 后下载；权重不入库） |
 | `envs/mlp_eip_pack/` | 4.3G | 旧机器上的 `mlp_eip_conda_pack.tar.gz` 解压；或用 `env/rebuild_env.sh` 重建 |
 | ORCA | — | 目标机自带 ORCA ≥ 5.0.4 即可，无需安装包 |
 
@@ -376,4 +378,14 @@ conda-pack 环境要求：x86_64 Linux，glibc ≥ 2.34（Rocky 9 实测）。
 - Sella: *J. Chem. Theory Comput.* **2022**, 18 (5), 3027-3040
 - 原版 iEIP 代码 (`iEIP.py`/`Orca.py`/`Gaussian09.py`/辅助模块) 来自上述工作，
   本仓库的 `iEIP_mlp.py`/`MlpCalculator.py`/`XtbCalculator.py`/`scripts/` 为适配 UMA 工作流的改动。
-  本仓库为私有仓库，公开分发前请确认上游代码许可。
+
+## 许可与引用（发表前必读）
+
+- **UMA 模型权重**：不随本仓库分发，使用前须在 [facebook/UMA](https://huggingface.co/facebook/UMA) 接受
+  **FAIR Chemistry License v1**（gated 模型，不是 MIT）。协议 §1.b.ii 要求使用 UMA 的研究在发表时
+  致谢/声明使用了该 Materials（示例：`We acknowledge the use of the UMA model from Meta FAIR Chemistry.`）。
+  不得把 `*.pt` 提交到仓库或公开转载。详见 [MLP/UMA/README.md](MLP/UMA/README.md)。
+- **fairchem** 代码为 MIT；**LME** 为 Apache-2.0（可选外部工具）；**orca-external-tools** 为 GPL-3.0
+  （`setup.sh` 运行时从上游获取）；ORCA/Gaussian 需自备授权。详见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+- **iEIP 原始代码**来自 2023 年 JCTC 论文，原代码包未附 LICENSE，版权归原作者；
+  公开再分发前请向作者确认许可。本仓库新增的 UMA 适配代码尚未声明统一许可证。
