@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+  <title id="title">UMA × iEIP</title>
+  <desc id="desc">A machine-learning transition-state workflow: iEIP with UMA, Sella refinement, and DFT validation.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090D1F"/>
+      <stop offset="0.55" stop-color="#0D1531"/>
+      <stop offset="1" stop-color="#15103A"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#67E8F9"/>
+      <stop offset="0.5" stop-color="#C4B5FD"/>
+      <stop offset="1" stop-color="#F0ABFC"/>
+    </linearGradient>
+    <radialGradient id="haloA" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#22D3EE" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="haloB" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#A78BFA" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#A78BFA" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="34" height="34" patternUnits="userSpaceOnUse">
+      <path d="M 34 0 L 0 0 0 34" fill="none" stroke="#FFFFFF" stroke-opacity="0.045"/>
+    </pattern>
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="320" rx="28" fill="url(#bg)"/>
+  <rect width="1200" height="320" rx="28" fill="url(#grid)"/>
+
+  <!-- atmosphere -->
+  <circle cx="990" cy="150" r="225" fill="url(#haloA)"/>
+  <circle cx="880" cy="230" r="210" fill="url(#haloB)"/>
+
+  <!-- molecular graph -->
+  <g fill="none" stroke="#A5B4FC" stroke-opacity="0.42" stroke-width="2">
+    <path d="M960 88 L1013 119 L1013 181 L960 212 L907 181 L907 119 Z"/>
+    <path d="M960 100 L1001 124 L1001 176 L960 200 L919 176 L919 124 Z" stroke-opacity="0.16"/>
+    <path d="M1064 80 L1013 119 M1072 202 L1013 181 M960 264 L960 212 M842 206 L907 181 M850 78 L907 119 M960 48 L960 88"/>
+    <path d="M1064 80 L1142 130 M1072 202 L1142 242" stroke-opacity="0.22" stroke-dasharray="2 8"/>
+  </g>
+  <g fill="#C4B5FD" fill-opacity="0.22">
+    <circle cx="1013" cy="119" r="13"/>
+    <circle cx="1013" cy="181" r="13"/>
+    <circle cx="907" cy="181" r="13"/>
+    <circle cx="907" cy="119" r="13"/>
+  </g>
+  <g filter="url(#glow)">
+    <circle cx="960" cy="88" r="8" fill="#67E8F9"/>
+    <circle cx="1013" cy="119" r="6" fill="#A5B4FC"/>
+    <circle cx="1013" cy="181" r="6" fill="#A5B4FC"/>
+    <circle cx="960" cy="212" r="6" fill="#C4B5FD"/>
+    <circle cx="907" cy="181" r="6" fill="#A5B4FC"/>
+    <circle cx="907" cy="119" r="6" fill="#A5B4FC"/>
+    <circle cx="1064" cy="80" r="7" fill="#67E8F9"/>
+    <circle cx="1072" cy="202" r="5" fill="#C4B5FD"/>
+    <circle cx="960" cy="264" r="5" fill="#C4B5FD"/>
+    <circle cx="842" cy="206" r="5" fill="#C4B5FD"/>
+    <circle cx="850" cy="78" r="5" fill="#C4B5FD"/>
+    <circle cx="960" cy="48" r="4" fill="#67E8F9"/>
+    <circle cx="1142" cy="130" r="3.5" fill="#67E8F9" opacity="0.8"/>
+    <circle cx="1142" cy="242" r="3.5" fill="#C4B5FD" opacity="0.8"/>
+  </g>
+  <circle cx="960" cy="88" r="25" fill="none" stroke="#67E8F9" stroke-opacity="0.18"/>
+  <circle cx="960" cy="88" r="38" fill="none" stroke="#67E8F9" stroke-opacity="0.08"/>
+
+  <!-- text block -->
+  <g font-family="'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+    <rect x="64" y="46" width="296" height="30" rx="15" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.18"/>
+    <text x="80" y="66" font-size="12" letter-spacing="2" fill="#CBD5E1">KB-38 · COMPUTATIONAL CHEMISTRY</text>
+
+    <text x="64" y="168" font-size="86" font-weight="800" letter-spacing="-2" fill="url(#title)">UMA × iEIP</text>
+    <text x="66" y="212" font-size="22" fill="#CBD5E1">Transition-state discovery at machine-learning speed</text>
+
+    <g font-size="15" fill="#E2E8F0">
+      <rect x="64" y="242" width="110" height="34" rx="17" fill="#22D3EE" fill-opacity="0.10" stroke="#67E8F9" stroke-opacity="0.45"/>
+      <text x="119" y="264" text-anchor="middle">UMA-S-1.1</text>
+      <rect x="184" y="242" width="64" height="34" rx="17" fill="#A78BFA" fill-opacity="0.10" stroke="#C4B5FD" stroke-opacity="0.45"/>
+      <text x="216" y="264" text-anchor="middle">Sella</text>
+      <rect x="258" y="242" width="154" height="34" rx="17" fill="#60A5FA" fill-opacity="0.10" stroke="#93C5FD" stroke-opacity="0.45"/>
+      <text x="335" y="264" text-anchor="middle">ORCA / Gaussian</text>
+      <rect x="422" y="242" width="76" height="34" rx="17" fill="#F472B6" fill-opacity="0.10" stroke="#F9A8D4" stroke-opacity="0.45"/>
+      <text x="460" y="264" text-anchor="middle">SLURM</text>
+    </g>
+  </g>
+</svg>

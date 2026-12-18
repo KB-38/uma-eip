@@ -1,7 +1,7 @@
 # 第三方组件、许可与引用
 
-本仓库的 UMA 适配工作流依赖或改编了下列第三方工作。各组件版权归其作者所有；本文件不是法律意见，
-正式投稿/再分发前请核对上游最新条款。
+除本课题组原创的 iEIP 外，本仓库的 UMA 适配工作流依赖或改编了下列第三方工作。各组件版权归其作者所有；
+本文件不是法律意见，正式投稿/再分发前请核对上游最新条款。
 
 ## UMA 模型（`MLP/UMA/uma-s-1p1.pt` 等模型权重）— 发表前必读
 
@@ -23,16 +23,14 @@
   fairchem 代码为 MIT，**模型 checkpoint 的许可另算**（见上一节）。
 - 上游说明：“fairchem is available under a MIT License. Models/checkpoint licenses vary by application area.”
 
-## iEIP（原始代码）— 需向原作者确认
+## iEIP（本课题组原创工作）
 
 - 论文：Yangqiu Liu, Hexiang Qi, Ming Lei, *Improved Elastic Image Pair Method for Finding Transition States*,
   *J. Chem. Theory Comput.* **2023**, *19* (8), 2410–2417. DOI: <https://doi.org/10.1021/acs.jctc.3c00151>。
-- 本仓库的 `iEIP/` 与 `iEIP-gauss/` 包含该工作的原始实现及对 NumPy 2 等的兼容修改；
+- `iEIP/`、`iEIP-gauss/` 中的 iEIP 原始实现由本课题组提出并开发，对 NumPy 2 等的兼容修改亦由本课题组完成；
   `iEIP_mlp.py`、`MlpCalculator.py`、`XtbCalculator.py`、`scripts/` 等是 KB-38 为接入 UMA 等工作流所做的适配。
-- 我们检查了 2023-05-05 的原始 `iEIP.zip` 与本仓库，**均未找到 LICENSE / COPYING / NOTICE 文件**，
-  也没有检索到作者公开的官方代码仓库。原始代码的版权属于原作者，未附带明确的开源或再分发许可。
-- 因此：公开本仓库不等于获得原始 iEIP 代码的再分发/修改授权。若用于论文或公开软件发布，
-  建议先联系论文通讯作者确认许可与署名要求。
+- iEIP 属于课题组的原创工作，随本仓库公开以及后续发表**无需再向第三方取得 iEIP 代码许可**。
+- 引用时请使用上面的论文信息；如需在论文中描述本仓库的 MLP 工作流，也欢迎同时引用本仓库。
 
 ## 其他
 
